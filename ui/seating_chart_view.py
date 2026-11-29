@@ -61,7 +61,7 @@ def _default_config(chart_type="concert"):
         "together": [],                     # [[nameA, nameB], ...] seat these side by side
         "zones": {},                        # {instrument: [1-based row numbers]} lock section to rows
         "side_zones": {},                   # {instrument: "left"|"right"} stage side (audience view)
-        "section_zones": {},                # {instrument: 1..9} — see sc.ZONE_LABELS
+        "section_zones": {},                # {instrument: zone} — see sc.zone_cells
         "zone_scheme": 9,                   # migrates charts saved with six
         "close_gaps": True,                 # no empty chairs inside the ensemble
         "bass_corner": True,                # orchestra: string basses in the back corner
@@ -111,6 +111,12 @@ class SeatingChartView(ttk.Frame):
         self._unseated = []
         self._unresolved = []
         self._auto_added = []
+        self._bank = []           # on the roster, deliberately not in a chair
+        self._bank_pick = None
+        self._flags_on = False
+        self._flagged = {}
+        self._press = None
+        self._ghost = None
         self._image = None
         self._photo = None
         self._seat_boxes = {}
@@ -171,140 +177,241 @@ class SeatingChartView(ttk.Frame):
 
     def _build(self):
         self._chart_var = tk.StringVar()
-        bar = WrapBar(self, bootstyle=LIGHT)
-        bar.pack(fill=X)
-        ttk.Label(bar, text="🪑  Seating Chart", font=("Segoe UI", fs(12), "bold")).pack(
-            side=LEFT, padx=12, pady=8)
-        ttk.Button(bar, text="📋 Copy Image", bootstyle=INFO,
-                   command=self._copy_image).pack(side=RIGHT, padx=10, pady=6)
-        ttk.Button(bar, text="💾 Save Image…", bootstyle=(INFO, OUTLINE),
-                   command=self._save_image).pack(side=RIGHT, padx=2, pady=6)
+        self._build_ribbon()
 
         body = ttk.Panedwindow(self, orient=HORIZONTAL)
         body.pack(fill=BOTH, expand=True)
-
-        # Scrollable left config panel (the options list is long).
-        cfg_outer = ttk.Frame(body, width=310)
-        cfg_outer.pack_propagate(False)
-        body.add(cfg_outer, weight=0)
-        cfg_canvas = tk.Canvas(cfg_outer, highlightthickness=0, width=290)
-        cfg_sb = ttk.Scrollbar(cfg_outer, orient=VERTICAL, command=cfg_canvas.yview)
-        cfg_canvas.configure(yscrollcommand=cfg_sb.set)
-        cfg_sb.pack(side=RIGHT, fill=Y)
-        cfg_canvas.pack(side=LEFT, fill=BOTH, expand=True)
-        cfg = ttk.Frame(cfg_canvas)
-        cfg_win = cfg_canvas.create_window((0, 0), window=cfg, anchor=NW)
-        cfg.bind("<Configure>", lambda e: cfg_canvas.configure(scrollregion=cfg_canvas.bbox("all")))
-        cfg_canvas.bind("<Configure>", lambda e: cfg_canvas.itemconfig(cfg_win, width=e.width))
-
-        from ui.theme import wheel_scrolls
-        wheel_scrolls(cfg_canvas)
-        self._build_config(cfg)
-
         right = ttk.Frame(body)
         body.add(right, weight=1)
         self._build_canvas(right)
 
-    def _build_config(self, parent):
-        head = lambda t: ttk.Label(parent, text=t, font=("Segoe UI", fs(10), "bold"),
-                                   bootstyle=PRIMARY)
-        bpad = dict(padx=10)
+        self._bank_frame = ttk.Frame(body, width=186)
+        self._bank_frame.pack_propagate(False)
+        body.add(self._bank_frame, weight=0)
+        self._build_bank(self._bank_frame)
 
-        # ── Chart name + New / Save / Load / Shuffle ──
-        head("Chart name").pack(anchor=W, padx=10, pady=(8, 0))
+    # ─────────────────────────────────────────────────────────── ribbon ────
+    # Everything used to live in a column down the left side: 310 pixels the
+    # chart could not have, a scroll bar of its own on a small laptop, and the
+    # student rules a window deep behind "Set Up".  It is a ribbon now: one
+    # band across the top, in named groups, every action one click away.  The
+    # groups wrap onto a second line when the window is narrow.
+
+    def _group(self, _caption):
+        """One group of the ribbon; returns the frame its buttons go in.
+
+        No caption under it: the buttons say what they are, and a line of
+        small gray words under every group made the ribbon harder to read,
+        not easier.  A divider between groups is all the grouping needs."""
+        row = ttk.Frame(self._bar)
+        row.pack(side=LEFT, padx=(6, 3), pady=4)
+        ttk.Separator(self._bar, orient=VERTICAL).pack(
+            side=LEFT, fill=Y, pady=1)
+        return row
+
+    _SORT_CHOICES = [("sections", "By section"),
+                     ("small_groups", "In groups of 2–3"),
+                     ("alphabetical", "Alpha by last name"),
+                     ("alphabetical_first", "Alpha by first name")]
+
+    def _build_ribbon(self):
+        # Two lines on purpose, not just when the window is narrow.  The top
+        # one is what the chart IS: its name, who is on it, how the room is
+        # set up, how they are grouped.  The second is what you do to it.
+        self._ribbon = self._bar = WrapBar(self)
+        self._ribbon.pack(fill=X)
+        self._ribbon2 = WrapBar(self)
+        self._ribbon2.pack(fill=X)
+        ttk.Separator(self, orient=HORIZONTAL).pack(fill=X)
+
+        def btn(parent, text, command, style=(PRIMARY, OUTLINE), **kw):
+            # Tighter than the theme's buttons: on a 1366-wide laptop that is
+            # the difference between two lines of ribbon and three.
+            b = ttk.Button(parent, text=text, bootstyle=style, command=command,
+                           padding=(7, 4), **kw)
+            b.pack(side=LEFT, padx=1)
+            return b
+
+        # ── Chart ──
+        g = self._group("Chart")
         self._name_var = tk.StringVar(value="Untitled Chart")
-        ttk.Entry(parent, textvariable=self._name_var).pack(fill=X, **bpad)
-        brow = ttk.Frame(parent)
-        brow.pack(fill=X, **bpad, pady=(4, 0))
-        ttk.Button(brow, text="New", bootstyle=SUCCESS,
-                   command=self._new_chart).pack(side=LEFT, fill=X, expand=True, padx=(0, 2))
-        ttk.Button(brow, text="Save", bootstyle=PRIMARY,
-                   command=self._save_chart).pack(side=LEFT, fill=X, expand=True, padx=2)
-        ttk.Button(brow, text="Load", bootstyle=(PRIMARY, OUTLINE),
-                   command=self._load_dialog).pack(side=LEFT, fill=X, expand=True, padx=(2, 0))
-        ttk.Button(parent, text="🔀  Shuffle…", bootstyle=SUCCESS,
-                   command=self._shuffle_prompt).pack(fill=X, **bpad, pady=(4, 0))
-        # On the main panel on purpose: combining two bands for one concert is
-        # the moment you need it, and hunting for it inside a settings window
-        # is the moment you give up.
-        ttk.Button(parent, text="✨  Optimize Seats", bootstyle=(SUCCESS, OUTLINE),
-                   command=self._optimize).pack(fill=X, **bpad, pady=(4, 0))
-        # Jazz is a concert-band idea.  A strings or choir chart had a Jazz
-        # Setup button sitting on it that could only ever produce a big-band
-        # layout of instruments they do not have.
-        # Its own frame, which STAYS packed whether the button is showing or
-        # not.  pack_forget on the button itself would send it to the bottom of
-        # the panel when it came back.
-        self._jazz_slot = ttk.Frame(parent)
-        self._jazz_slot.pack(fill=X, **bpad, pady=(4, 0))
-        self._jazz_btn = ttk.Button(self._jazz_slot, text="🎷  Jazz Band Setup…",
-                                    bootstyle=(INFO, OUTLINE),
-                                    command=self._jazz_setup)
-        self._jazz_btn.pack(fill=X)
+        ttk.Entry(g, textvariable=self._name_var, width=17).pack(
+            side=LEFT, padx=2)
+        # Save is the one solid green button on the ribbon, and says what it
+        # saves: there is a "save" for the picture further along, and the two
+        # read as the same button.
+        btn(g, "New", self._new_chart)
+        btn(g, "💾 Save Chart", self._save_chart, SUCCESS)
+        btn(g, "Load", self._load_dialog)
+        self._undo_btn = btn(g, "↩ Undo", self._undo, (WARNING, OUTLINE),
+                             state=DISABLED)
 
-        # ── Group ──
-        head("Group").pack(anchor=W, padx=10, pady=(10, 0))
-        self._roster_lbl = ttk.Label(parent, text="(none selected)", font=("Segoe UI", fs(9)),
-                                     wraplength=270, justify=LEFT)
-        self._roster_lbl.pack(anchor=W, **bpad)
-        ttk.Button(parent, text="Choose group…", bootstyle=SECONDARY,
-                   command=self._edit_group).pack(fill=X, **bpad, pady=(3, 0))
+        # ── Class and room ──
+        g = self._group("Class")
+        btn(g, "👥 Choose Class(es)…", self._edit_group, PRIMARY)
+        btn(g, "⚙ Configuration…", self._open_configuration, PRIMARY)
 
-        # ── Configuration: everything about the CHART ──
-        # There used to be three buttons within an inch of each other called
-        # "Set Up", "Concert Setup" and "Student Set Up", and no way to guess
-        # which held what.  Two now, split by what they are about: the chart
-        # (Configuration) and the students in it (Set Up).
-        ttk.Button(parent, text="⚙  Configuration…", bootstyle=SECONDARY,
-                   command=self._open_configuration).pack(fill=X, **bpad, pady=(8, 0))
-
-        # ── Group students (sort) ──
-        head("Group students").pack(anchor=W, padx=10, pady=(10, 0))
+        # ── Arrange ──
+        g = self._group("Arrange")
         self._sort_var = tk.StringVar(value=self._cfg["sort_mode"])
-        for key, label in [("alphabetical_first", "Alpha by first name"),
-                           ("alphabetical", "Alpha by last name"),
-                           ("small_groups", "In groups of 2–3 (like instruments)"),
-                           ("sections", "By section")]:
-            ttk.Radiobutton(parent, text=label, value=key, variable=self._sort_var,
-                            command=self._apply_and_regen).pack(anchor=W, padx=16)
+        self._shuffle_btn = btn(g, "🔀 Shuffle…", self._shuffle_prompt,
+                                (SUCCESS, OUTLINE))
+        self._sort_box = ttk.Combobox(
+            g, state="readonly", width=15,
+            values=[label for _k, label in self._SORT_CHOICES])
+        self._sort_box.pack(side=LEFT, padx=2)
+        self._sort_box.bind("<<ComboboxSelected>>", self._on_sort_pick)
+        self._sort_var.trace_add("write", lambda *_a: self._show_sort())
+        self._show_sort()
+        # These two come and go with the chart (see _sync_split_button and
+        # _sync_program_ui): a button that can do nothing is clutter.  Jazz
+        # is a concert-band idea, and splitting needs more than one class.
+        self._split_btn = ttk.Button(
+            g, text="✂ Split by Class…", bootstyle=(SUCCESS, OUTLINE),
+            command=self._split_by_class, padding=(7, 4))
+        self._jazz_btn = ttk.Button(g, text="🎷 Jazz Setup…",
+                                    bootstyle=(INFO, OUTLINE),
+                                    command=self._jazz_setup, padding=(7, 4))
+        self._jazz_btn.pack(side=LEFT, padx=1)
 
-        # ── Set Up: everything about the STUDENTS in it ──
-        ttk.Button(parent, text="👤  Set Up…", bootstyle=SECONDARY,
-                   command=self._open_student_setup).pack(fill=X, **bpad, pady=(12, 0))
-        ttk.Button(parent, text="🤖  AI Assist…", bootstyle=INFO,
-                   command=self._ai_assistant).pack(fill=X, **bpad, pady=(4, 0))
+        # ════ second line ════
+        self._bar = self._ribbon2
 
-        self._status = ttk.Label(parent, text="", font=("Segoe UI", fs(9)),
-                                 wraplength=270, justify=LEFT)
-        self._status.pack(anchor=W, **bpad, pady=(12, 0))
-        ttk.Label(parent, text="Tip: click one seat then another to swap them. "
-                               "Ctrl + mouse wheel zooms.",
+        # ── Room ──
+        g = self._group("Room")
+        # On the ribbon on purpose: combining two bands for one concert is
+        # the moment you need it.
+        btn(g, "✨ Optimize", self._optimize, (SUCCESS, OUTLINE))
+        btn(g, "⇄ Rows / Arcs", self._toggle_view)
+        btn(g, "⇅ Flip Front", self._toggle_flip)
+
+        # ── Students ──  (these three were inside a "Set Up" window)
+        g = self._group("Students")
+        btn(g, "🚫 Keep Apart…", self._edit_conflicts, (WARNING, OUTLINE))
+        btn(g, "♿ Accommodations…", self._edit_pins, (WARNING, OUTLINE))
+        btn(g, "🎺 Instruments…", self._edit_instruments)
+        btn(g, "🚩 Check for Problems", self._check_problems, (DANGER, OUTLINE))
+
+        # ── Assistant ──
+        g = self._group("Assistant")
+        btn(g, "🤖 AI Assist…", self._ai_assistant, INFO)
+
+        # ── Picture ──
+        g = self._group("Picture")
+        btn(g, "📋 Copy Image", self._copy_image, (INFO, OUTLINE))
+        btn(g, "🖼 Save Image…", self._save_image, (INFO, OUTLINE))
+
+    def _show_sort(self):
+        labels = dict(self._SORT_CHOICES)
+        try:
+            self._sort_box.set(labels.get(self._sort_var.get(), "Shuffled"))
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _on_sort_pick(self, _event=None):
+        by_label = {label: key for key, label in self._SORT_CHOICES}
+        key = by_label.get(self._sort_box.get())
+        self._sort_box.selection_clear()
+        if key:
+            self._sort_var.set(key)
+            self._apply_and_regen()
+
+    def _build_bank(self, parent):
+        """The students who are on the roster and not in a chair.
+
+        Two jobs: a place to pull names FROM when a chart is being built by
+        hand, and a place where it is obvious who still needs a seat."""
+        self._bank_head = ttk.Label(parent, text="Not seated",
+                                    font=("Segoe UI", fs(10), "bold"),
+                                    bootstyle=PRIMARY)
+        self._bank_head.pack(anchor=W, padx=8, pady=(8, 2))
+        ttk.Label(parent, text="Drag a name onto a chair, or a student "
+                               "from the chart to here.",
                   font=("Segoe UI", fs(8)), foreground=muted_fg(),
-                  wraplength=270, justify=LEFT).pack(anchor=W, **bpad, pady=(6, 8))
+                  wraplength=165, justify=LEFT).pack(anchor=W, padx=8)
+        bot = ttk.Frame(parent)
+        bot.pack(side=BOTTOM, fill=X, padx=8, pady=8)
+        self._seat_rest_btn = ttk.Button(
+            bot, text="Seat the rest", bootstyle=(SUCCESS, OUTLINE),
+            command=self._seat_the_rest)
+        self._seat_rest_btn.pack(fill=X)
+        ttk.Button(bot, text="Empty all chairs", bootstyle=(PRIMARY, OUTLINE),
+                   command=self._empty_all_chairs).pack(fill=X, pady=(4, 0))
+        wrap = ttk.Frame(parent)
+        wrap.pack(fill=BOTH, expand=True, padx=(8, 0), pady=(6, 0))
+        from ui.theme import thick_scrollbar
+        self._bank_tree = ttk.Treeview(wrap, columns=("name", "inst"), show="",
+                                       selectmode="browse")
+        self._bank_tree.column("name", width=84, stretch=True)
+        self._bank_tree.column("inst", width=74, stretch=False)
+        sb = thick_scrollbar(wrap, self._bank_tree.yview)
+        self._bank_tree.configure(yscrollcommand=sb.set)
+        sb.pack(side=RIGHT, fill=Y)
+        self._bank_tree.pack(side=LEFT, fill=BOTH, expand=True)
+        self._bank_tree.bind("<<TreeviewSelect>>", self._on_bank_select)
+        self._bank_tree.bind("<ButtonPress-1>", self._on_bank_press, add="+")
+        self._bank_tree.bind("<B1-Motion>", self._on_drag_motion, add="+")
+        self._bank_tree.bind("<ButtonRelease-1>", self._on_bank_release, add="+")
+
+    def _refresh_bank(self):
+        tree = self._bank_tree
+        keep = self._bank_pick
+        tree.delete(*tree.get_children())
+        self._bank.sort(key=lambda s: (sc.concert_rank(s.get("instrument")),
+                                       (s.get("instrument") or ""),
+                                       (s.get("name") or "").lower()))
+        for s in self._bank:
+            tree.insert("", END, iid=str(s.get("id")),
+                        values=(s.get("name") or "?", sr.INSTRUMENT_ABBREV.get(
+                            s.get("instrument") or "", s.get("instrument") or "")))
+        n = len(self._bank)
+        self._bank_head.config(text="Not seated (%d)" % n if n else "Not seated")
+        self._seat_rest_btn.config(state=NORMAL if n else DISABLED)
+        if keep is not None and tree.exists(str(keep)):
+            tree.selection_set(str(keep))
+        else:
+            self._bank_pick = None
+
+    def _bank_student(self, sid):
+        return next((s for s in self._bank if str(s.get("id")) == str(sid)), None)
 
     def _build_canvas(self, parent):
-        # Red warning banner directly under the chart image.
-        self._warn_lbl = ttk.Label(parent, text="", foreground="#d32f2f",
+        # Under the chart: how many are seated, then anything that needs
+        # attention in red.
+        foot = ttk.Frame(parent)
+        foot.pack(side=BOTTOM, fill=X, padx=10, pady=(2, 4))
+        self._warn_lbl = ttk.Label(foot, text="", foreground="#d32f2f",
                                    font=("Segoe UI", fs(10), "bold"),
                                    wraplength=1000, justify=LEFT)
-        self._warn_lbl.pack(side=BOTTOM, fill=X, padx=12, pady=(2, 8))
-
-        zbar = WrapBar(parent)
-        zbar.pack(fill=X)
-        ttk.Button(zbar, text="−", width=3, bootstyle=(SECONDARY, OUTLINE),
+        self._warn_lbl.pack(side=BOTTOM, fill=X)
+        line = ttk.Frame(foot)
+        line.pack(side=TOP, fill=X)
+        self._roster_lbl = ttk.Label(line, text="", font=("Segoe UI", fs(9), "bold"))
+        self._roster_lbl.pack(side=LEFT, padx=(0, 10))
+        self._status = ttk.Label(line, text="", font=("Segoe UI", fs(9)),
+                                 justify=LEFT)
+        self._status.pack(side=LEFT)
+        self._hide_flags_btn = ttk.Button(
+            line, text="Hide Flags", bootstyle=(DANGER, OUTLINE),
+            padding=(6, 2), command=self._hide_flags)
+        # Zoom lives down here, out of the way: the wheel does most of it.
+        ttk.Button(line, text="Fit to Screen", bootstyle=(PRIMARY, OUTLINE),
+                   padding=(6, 2), command=self._zoom_fit).pack(
+            side=RIGHT, padx=(6, 0))
+        ttk.Button(line, text="+", width=2, bootstyle=(PRIMARY, OUTLINE),
+                   padding=(4, 2),
+                   command=lambda: self._zoom_by(self._ZOOM_STEP)).pack(side=RIGHT)
+        self._zoom_lbl = ttk.Label(line, text="100%", width=5, anchor="center",
+                                   font=("Segoe UI", fs(9)))
+        self._zoom_lbl.pack(side=RIGHT)
+        ttk.Button(line, text="−", width=2, bootstyle=(PRIMARY, OUTLINE),
+                   padding=(4, 2),
                    command=lambda: self._zoom_by(1 / self._ZOOM_STEP)).pack(
-            side=LEFT, padx=(10, 2), pady=4)
-        self._zoom_lbl = ttk.Label(zbar, text="100%", width=5, anchor="center",
-                                   font=("Segoe UI", fs(10)))
-        self._zoom_lbl.pack(side=LEFT, pady=4)
-        ttk.Button(zbar, text="+", width=3, bootstyle=(SECONDARY, OUTLINE),
-                   command=lambda: self._zoom_by(self._ZOOM_STEP)).pack(
-            side=LEFT, padx=2, pady=4)
-        ttk.Button(zbar, text="Fit to Screen", bootstyle=(SECONDARY, OUTLINE),
-                   command=self._zoom_fit).pack(side=LEFT, padx=(6, 2), pady=4)
-        self._undo_btn = ttk.Button(zbar, text="↩ Undo", state=DISABLED,
-                                    bootstyle=(WARNING, OUTLINE), command=self._undo)
-        self._undo_btn.pack(side=RIGHT, padx=10, pady=4)
+            side=RIGHT)
+        ttk.Label(line, text="Zoom (or Ctrl + wheel):", font=("Segoe UI", fs(8)),
+                  foreground=muted_fg()).pack(side=RIGHT, padx=(0, 4))
+        foot.bind("<Configure>", lambda e: self._warn_lbl.config(
+            wraplength=max(200, e.width - 10)))
 
         wrap = ttk.Frame(parent)
         wrap.pack(fill=BOTH, expand=True)
@@ -315,7 +422,10 @@ class SeatingChartView(ttk.Frame):
         vsb.pack(side=RIGHT, fill=Y)
         hsb.pack(side=BOTTOM, fill=X)
         self._canvas.pack(fill=BOTH, expand=True)
-        self._canvas.bind("<Button-1>", self._on_canvas_click)
+        self._canvas.bind("<ButtonPress-1>", self._on_canvas_press)
+        self._canvas.bind("<B1-Motion>", self._on_drag_motion)
+        self._canvas.bind("<ButtonRelease-1>", self._on_canvas_release)
+        self._canvas.bind("<Button-3>", self._on_canvas_menu)
         self._canvas.bind("<Configure>", self._on_canvas_resize)
         self._canvas.bind("<MouseWheel>", lambda e: self._canvas.yview_scroll(
             int(-e.delta / 120), "units"))
@@ -520,6 +630,7 @@ class SeatingChartView(ttk.Frame):
         self._roster = {s["id"]: s for s in roster}
         if not roster:
             self._rows, self._perc, self._unseated, self._unresolved = [], [], [], []
+            self._bank = []
             self._render()
             return
         rows, caps, rhythm = sc.jazz_seating(
@@ -534,6 +645,7 @@ class SeatingChartView(ttk.Frame):
         self._perc = []
         self._unseated = []
         self._unresolved = []
+        self._bank = []
         self._render()
 
     @_undoable
@@ -667,19 +779,35 @@ class SeatingChartView(ttk.Frame):
         year = self._student_year()
         groups = self._groups()
         seen = {}
+        classes = {}
         # No group chosen -> start blank (you'd never seat every student at once).
         for g in groups:
             e = g.get("ensemble")
             p = g.get("period", "all")
             period = None if p in ("all", "", None) else str(p)
-            for r in self.main_db.get_students_for_email(
-                    school_year=year, ensemble=e, period=period):
+            found = self.main_db.get_students_for_email(
+                school_year=year, ensemble=e, period=period)
+            # Which class each student comes to, so a chart of the whole
+            # band can still be told apart by period.
+            real = [period] if period else self._real_periods(e, found)
+            for r in found:
                 seen[r["id"]] = r
+                mine = {x.strip() for x in
+                        (self._row_value(r, "class_periods")).split(",")}
+                # An ensemble that meets as one class is one class, whatever
+                # period it is.  In one that meets in several, a student whose
+                # record names none of them has no class to be split into.
+                tags = ([(e, q) for q in real if q in mine]
+                        if len(real) > 1 else [(e, period or "all")])
+                for tag in tags:
+                    if tag not in classes.setdefault(r["id"], []):
+                        classes[r["id"]].append(tag)
         studs = []
         for r in seen.values():
             base = display_first_of(r)
             studs.append({
                 "id": r["id"], "base": base, "name": base,
+                "classes": classes.get(r["id"], []),
                 "first": r["first_name"] or "", "last": r["last_name"] or "",
                 "primary": (r["primary_instrument"] or "").strip(),
                 "secondary": (r["secondary_instrument"] or "").strip(),
@@ -709,6 +837,37 @@ class SeatingChartView(ttk.Frame):
             s["note"] = (pin["note"] if pin else "")
             s["buffer"] = (self._pin_buffer(pin) if pin else 0)
         return studs
+
+    @staticmethod
+    def _real_periods(ensemble, studs):
+        """An ensemble's genuine class periods, from its own students.
+
+        A period is kept only if it holds at least half as many of the
+        ensemble's students as its biggest section, which drops the stray
+        periods that come from a student's OTHER classes.  Jazz ensembles
+        meet before school as a club, so they have none."""
+        from collections import Counter
+        if "jazz" in (ensemble or "").lower():
+            return []
+        cnt = Counter()
+        for r in studs:
+            for p in (r["class_periods"] or "").split(","):
+                p = p.strip()
+                if p:
+                    cnt[p] += 1
+        if not cnt:
+            return []
+        mx = max(cnt.values())
+        return sorted([p for p, c in cnt.items() if c >= mx * 0.5],
+                      key=lambda x: (len(x), x))
+
+    @staticmethod
+    def _class_label(tag):
+        """("Entry Band", "1") -> "Entry P1"."""
+        import class_registry as cr
+        ensemble, period = tag
+        lab = cr.short_class_label(ensemble)
+        return lab if period in ("all", "", None) else f"{lab} P{period}"
 
     @staticmethod
     def _pin_buffer(pin):
@@ -799,9 +958,10 @@ class SeatingChartView(ttk.Frame):
         program, _level = self._chart_program()
         try:
             if program == "band":
-                self._jazz_btn.pack(fill=X)
+                self._jazz_btn.pack(side=LEFT, padx=1)
             else:
                 self._jazz_btn.pack_forget()
+            self._ribbon._schedule()
         except Exception:
             pass
 
@@ -962,15 +1122,14 @@ class SeatingChartView(ttk.Frame):
 
         cols = {}
         for inst, z in assigned.items():
-            zs = sc.zone_list(z)
-            rows, side = sc.zone_set_rows_side(zs, n)
-            if rows:
-                zones[inst] = rows
-                sides[inst] = side
-                # A zone is a box a third of the room wide, not a whole row;
-                # two or three zones are one bigger box (1 and 4: the front
-                # and middle of stage right, filled from the wall inward).
-                cols[inst] = (lambda zz: (lambda cap: sc.zone_set_columns(zz, cap)))(zs)
+            cells = sc.zone_cells(z, n)
+            if cells:
+                zones[inst] = sc.cells_rows(cells)
+                sides[inst] = sc.cells_side(cells)
+                # A zone is a set of boxes on the room, not whole rows: which
+                # seats it covers depends on the row (see sc.zone_cells).
+                cols[inst] = (lambda cc: (
+                    lambda cap, r: sc.cells_columns(cc, cap, r)))(cells)
 
         anchors = {}
         if program == "orchestra" and self._cfg.get("bass_corner", True):
@@ -1050,13 +1209,20 @@ class SeatingChartView(ttk.Frame):
                 fitted.append(list(row[:cap]) + [None] * max(0, cap - len(row)))
             self._rows = fitted
             self._perc = [q for q in (seat(sid) for sid in perc_data) if q]
+            # Students the teacher took off the chart on purpose stay off it:
+            # they are waiting in the Not Seated list, not new to the class.
+            bank_data = (from_layout.get("bank", [])
+                         if isinstance(from_layout, dict) else [])
+            self._bank = [q for q in (seat(sid) for sid in bank_data
+                                      if sid not in (None, "R")) if q]
             self._unresolved = []
             # Anyone without a seat now — a student who joined the class after
             # the chart was made, or someone bumped by a smaller room — goes
             # into an empty seat for the teacher to swap into place.  Everyone
             # already placed stays exactly where they are.
             placed = ({x.get("id") for row in self._rows for x in row if x}
-                      | {q.get("id") for q in self._perc if q})
+                      | {q.get("id") for q in self._perc if q}
+                      | {q.get("id") for q in self._bank})
             newcomers = [s for s in roster if s.get("id") not in placed]
             self._extended_rows = []
             if self._cfg.get("jazz_mode"):
@@ -1105,6 +1271,9 @@ class SeatingChartView(ttk.Frame):
             self._perc = list(perc)
             self._unresolved = unresolved
             self._unseated = unseated
+            # Nobody is ever just missing: whoever did not fit waits in the
+            # Not Seated list.
+            self._bank = list(unseated)
         self._swap_first = None
         self._render()
 
@@ -1175,7 +1344,8 @@ class SeatingChartView(ttk.Frame):
         cw, ch = self._canvas.winfo_width(), self._canvas.winfo_height()
         # Not on screen yet (a tab not opened): the resize when it appears
         # draws the real fit.
-        fit = (cw - 8, ch - 8) if self._fit and cw > 1 else None
+        fit = ((cw - 8 - 2 * self._EDGE_ROOM, ch - 8)
+               if self._fit and cw > 1 else None)
         # What the middle of the window is looking at, as a share of the chart,
         # so zooming stays on the seats they were working on.
         old = self._image
@@ -1200,16 +1370,99 @@ class SeatingChartView(ttk.Frame):
         # coordinates still start at the picture's corner, so clicks are
         # unaffected.
         ox = max(0, (cw - img.width) // 2)
-        region_w, region_h = img.width + 2 * ox, img.height
-        self._canvas.config(scrollregion=(-ox, 0, img.width + ox, img.height))
+        self._draw_overlays()
+        # The + signs hang off the ends of the rows, outside the picture.
+        bx0, by0, bx1, by1 = self._canvas.bbox("all") or (0, 0, 0, 0)
+        x_lo, x_hi = min(-ox, bx0 - 4), max(img.width + ox, bx1 + 4)
+        y_lo, y_hi = min(0, by0 - 4), max(img.height, by1 + 4)
+        self._canvas.config(scrollregion=(x_lo, y_lo, x_hi, y_hi))
         if mid is not None:
             self._canvas.xview_moveto(
-                (mid[0] * img.width - cw / 2 + ox) / region_w)
-            self._canvas.yview_moveto((mid[1] * img.height - ch / 2) / region_h)
+                (mid[0] * img.width - cw / 2 - x_lo) / (x_hi - x_lo))
+            self._canvas.yview_moveto(
+                (mid[1] * img.height - ch / 2 - y_lo) / (y_hi - y_lo))
         if self._swap_first is not None:
             self._highlight(self._swap_first)
+        self._refresh_bank()
+        self._sync_split_button()
         self._update_status()
         self._sync_undo()
+
+    # ───────────────────────────────────────── drawn over the picture ───
+    # Screen only: none of this is in the image that Copy and Save produce.
+
+    _EDGE_ROOM = 30          # space kept beside the chart for the + signs
+
+    def _seat_center(self, key):
+        x0, y0, x1, y1 = self._seat_boxes[key]
+        return (x0 + x1) / 2.0, (y0 + y1) / 2.0
+
+    def _draw_overlays(self):
+        c = self._canvas
+        z = max(0.6, min(1.4, self._zoom))
+        rad = 9 * z
+        for r, row in enumerate(self._rows):
+            n = len(row)
+            if not n or (r, 0) not in self._seat_boxes:
+                continue
+            for end in ("first", "last"):
+                col = 0 if end == "first" else n - 1
+                x0, y0, x1, y1 = self._seat_boxes[(r, col)]
+                cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+                if n > 1:
+                    px, py = self._seat_center((r, 1 if end == "first" else n - 2))
+                    dx, dy = cx - px, cy - py
+                else:
+                    dx = (-1 if end == "first" else 1) * (
+                        -1 if self._cfg.get("flip") else 1)
+                    dy = 0
+                d = (dx * dx + dy * dy) ** 0.5 or 1.0
+                ux, uy = dx / d, dy / d
+                reach = (abs(ux) * (x1 - x0) / 2 + abs(uy) * (y1 - y0) / 2
+                         + rad + 5)
+                bx, by = cx + ux * reach, cy + uy * reach
+                tag = "plus_%d_%s" % (r, end)
+                c.create_oval(bx - rad, by - rad, bx + rad, by + rad,
+                              fill="#e8f5e9", outline="#2e7d32", width=1,
+                              tags=("ovl_btn", tag))
+                c.create_text(bx, by - 1, text="+", fill="#2e7d32",
+                              font=("Segoe UI", max(7, int(11 * z)), "bold"),
+                              tags=("ovl_btn", tag))
+                c.tag_bind(tag, "<Button-1>",
+                           lambda e, r=r, end=end: self._add_chair(r, end))
+                c.tag_bind(tag, "<Enter>", lambda e: c.config(cursor="hand2"))
+                c.tag_bind(tag, "<Leave>", lambda e: c.config(cursor=""))
+        self._flagged = {}
+        if self._flags_on:
+            for p in self._problems():
+                for key in p["seats"]:
+                    self._flagged.setdefault(key, []).append(p["text"])
+            for key, reasons in self._flagged.items():
+                box = self._seat_boxes.get(key)
+                if not box:
+                    continue
+                x0, y0, x1, y1 = box
+                tag = "flag_%s_%s" % key
+                c.create_rectangle(x0, y0, x1, y1, outline="#d32f2f", width=3,
+                                   tags=("flag", tag))
+                fx, fy, f = x1 - 7 * z, y0 - 7 * z, 7 * z
+                c.create_line(fx, fy, fx, fy + 2.4 * f, fill="#7f0000",
+                              width=2, tags=("flag", tag))
+                c.create_polygon(fx, fy, fx + 1.6 * f, fy + 0.6 * f,
+                                 fx, fy + 1.2 * f, fill="#d32f2f",
+                                 outline="#7f0000", tags=("flag", tag))
+                c.tag_bind(tag, "<Enter>",
+                           lambda e, t="   ".join(reasons):
+                           self._warn_lbl.config(text="🚩 " + t))
+                c.tag_bind(tag, "<Leave>", lambda e: self._update_status())
+        try:
+            if self._flags_on != bool(self._hide_flags_btn.winfo_manager()):
+                if self._flags_on:
+                    self._hide_flags_btn.pack(side=LEFT, padx=(10, 0))
+                else:
+                    self._hide_flags_btn.pack_forget()
+        except tk.TclError:
+            pass
 
     # ──────────────────────────────────────────────────────────────── undo ───
     # Each step is the whole chart as it stood before an action, kept as text:
@@ -1326,17 +1579,27 @@ class SeatingChartView(ttk.Frame):
              + len([p for p in (self._perc or []) if p and not p.get("reserved")])
              + len([p for p in (getattr(self, "_jazz_rhythm", None) or []) if p]))
         if n == 0 and not self._groups() and not (self._cfg.get("extra_students")):
-            self._status.config(text="Choose a group to begin.")
+            self._status.config(text="Click “Choose Class(es)…” to begin.")
         else:
-            self._status.config(text=f"{n} seated.")
+            waiting = len(self._bank)
+            self._status.config(
+                text=f"{n} seated." + (f"  {waiting} not seated."
+                                       if waiting else ""))
         # Problems go in the red banner under the chart.
         warns = []
-        if self._unseated:
-            who = ", ".join(s["name"] for s in self._unseated[:8])
-            more = "…" if len(self._unseated) > 8 else ""
-            warns.append(f"⚠ {len(self._unseated)} students don't fit the "
-                         f"current rows — click Optimize Seats, or add a "
-                         f"row in Configuration ({who}{more}).")
+        in_bank = {q.get("id") for q in self._bank}
+        unseated = [s for s in self._unseated if s.get("id") in in_bank]
+        if unseated:
+            who = ", ".join(s["name"] for s in unseated[:8])
+            more = "…" if len(unseated) > 8 else ""
+            warns.append(f"⚠ {len(unseated)} students don't fit the "
+                         f"current rows and are waiting under Not Seated — "
+                         f"click Optimize Seats, or add chairs with the + "
+                         f"at the end of a row ({who}{more}).")
+        if self._flags_on:
+            n_flag = len(self._flagged)
+            warns.append(f"🚩 {n_flag} flagged — point at a flag to see why."
+                         if n_flag else "🚩 No problems found.")
         if self._unresolved:
             pairs = "; ".join(f"{a} & {b}" for a, b in self._unresolved[:4])
             warns.append(f"⚠ Couldn't keep these apart: {pairs}.")
@@ -1382,27 +1645,523 @@ class SeatingChartView(ttk.Frame):
                 return key
         return None
 
-    def _on_canvas_click(self, event):
-        x = self._canvas.canvasx(event.x)
-        y = self._canvas.canvasy(event.y)
-        seat = self._seat_at(x, y)
-        if seat is None:
+    # A press that moves is a drag; one that does not is a click.  Both the
+    # chart and the Not Seated list start drags, and either can be the target.
+
+    _DRAG_SLOP = 6
+
+    def _on_canvas_press(self, event):
+        self._press = None
+        if "ovl_btn" in self._canvas.gettags("current"):
+            return                       # a + sign: its own binding handles it
+        seat = self._seat_at(self._canvas.canvasx(event.x),
+                             self._canvas.canvasy(event.y))
+        if seat is not None:
+            self._press = {"from": seat, "x": event.x_root, "y": event.y_root,
+                           "drag": False}
+
+    def _on_bank_press(self, event):
+        self._press = None
+        iid = self._bank_tree.identify_row(event.y)
+        if iid:
+            self._press = {"from": ("B", iid), "x": event.x_root,
+                           "y": event.y_root, "drag": False}
+
+    def _drag_label(self, source):
+        if source[0] == "B":
+            s = self._bank_student(source[1])
+        else:
+            s = self._seat_get(source)
+        if not s or s.get("reserved"):
+            return None
+        return s.get("name") or "?"
+
+    def _on_drag_motion(self, event):
+        pr = self._press
+        if not pr:
             return
+        if not pr["drag"]:
+            if (abs(event.x_root - pr["x"]) < self._DRAG_SLOP
+                    and abs(event.y_root - pr["y"]) < self._DRAG_SLOP):
+                return
+            label = self._drag_label(pr["from"])
+            if label is None:
+                self._press = None
+                return
+            pr["drag"] = True
+            self._swap_first = None
+            self._canvas.delete("hl")
+            g = tk.Toplevel(self)
+            g.overrideredirect(True)
+            try:
+                g.attributes("-topmost", True)
+                g.attributes("-alpha", 0.9)
+            except tk.TclError:
+                pass
+            tk.Label(g, text=label, bg="#1a73e8", fg="#ffffff", padx=8, pady=3,
+                     font=("Segoe UI", fs(10), "bold")).pack()
+            self._ghost = g
+        if self._ghost is not None:
+            # Beside the pointer, not under it, so the chair being pointed
+            # at is still the thing under the mouse.
+            self._ghost.geometry("+%d+%d" % (event.x_root + 14, event.y_root + 12))
+        target = self._drop_target(event.x_root, event.y_root)
+        self._canvas.delete("hl")
+        if isinstance(target, tuple) and target[0] != "B":
+            self._highlight(target)
+
+    def _end_drag(self):
+        if self._ghost is not None:
+            try:
+                self._ghost.destroy()
+            except tk.TclError:
+                pass
+            self._ghost = None
+        self._canvas.delete("hl")
+
+    def _drop_target(self, x_root, y_root):
+        """A seat key, ("B", None) for the Not Seated list, or None."""
+        w = self.winfo_containing(x_root, y_root)
+        if w is None:
+            return None
+        if w is self._canvas:
+            x = self._canvas.canvasx(x_root - self._canvas.winfo_rootx())
+            y = self._canvas.canvasy(y_root - self._canvas.winfo_rooty())
+            return self._seat_at(x, y)
+        if str(w).startswith(str(self._bank_frame)):
+            return ("B", None)
+        return None
+
+    def _on_canvas_release(self, event):
+        pr, self._press = self._press, None
+        if not pr:
+            return
+        if pr["drag"]:
+            self._end_drag()
+            self._drop(pr["from"], self._drop_target(event.x_root, event.y_root))
+            return
+        self._on_canvas_click(pr["from"])
+
+    def _on_bank_release(self, event):
+        pr, self._press = self._press, None
+        if pr and pr["drag"]:
+            self._end_drag()
+            self._drop(pr["from"], self._drop_target(event.x_root, event.y_root))
+
+    def _on_bank_select(self, _event=None):
+        sel = self._bank_tree.selection()
+        self._bank_pick = sel[0] if sel else None
+        if self._bank_pick is not None:
+            self._swap_first = None
+            self._canvas.delete("hl")
+
+    def _drop(self, source, target):
+        if target is None or target == source:
+            return
+        if source[0] == "B":
+            if target[0] != "B":
+                self._place_from_bank(source[1], target)
+        elif target[0] == "B":
+            self._send_to_bank(source)
+        else:
+            self._swap_seats(source, target)
+
+    def _swap_seats(self, a, b):
+        if a == b:
+            return
+        self._checkpoint()
+        va, vb = self._seat_get(a), self._seat_get(b)
+        self._seat_set(a, vb)
+        self._seat_set(b, va)
+        self._swap_first = None
+        self._dirty = True
+        self._render()
+
+    def _place_from_bank(self, sid, key):
+        """Seat a waiting student.  Whoever was in the chair goes back to the
+        Not Seated list, where they can be seen, rather than somewhere else on
+        the chart where they would have to be hunted for."""
+        s = self._bank_student(sid)
+        if s is None or key[0] == "J":
+            return
+        self._checkpoint()
+        self._bank = [q for q in self._bank if q is not s]
+        if key[0] == "P":
+            self._perc.insert(min(key[1], len(self._perc)), s)
+        else:
+            was = self._seat_get(key)
+            self._seat_set(key, s)
+            if was and not was.get("reserved"):
+                self._bank.append(was)
+        self._bank_pick = None
+        self._swap_first = None
+        self._dirty = True
+        self._render()
+
+    def _send_to_bank(self, key):
+        s = self._seat_get(key)
+        if not s or s.get("reserved") or key[0] == "J":
+            return
+        self._checkpoint()
+        if key[0] == "P":
+            self._perc = [q for q in self._perc if q is not s]
+        else:
+            self._seat_set(key, None)
+        self._bank.append(s)
+        self._swap_first = None
+        self._dirty = True
+        self._render()
+
+    def _empty_all_chairs(self):
+        """Start from an empty room: everybody into the Not Seated list."""
+        seated = [x for row in self._rows for x in row
+                  if x and not x.get("reserved")]
+        if not seated:
+            return
+        if Messagebox.yesno(
+                "Take all %d students out of their chairs?\n\nThe room keeps "
+                "its rows and chairs, and everyone waits under Not Seated for "
+                "you to place. The percussion row is left as it is."
+                % len(seated), title="Empty All Chairs",
+                parent=self) != "Yes":
+            return
+        self._checkpoint()
+        self._rows = [[None] * len(row) for row in self._rows]
+        self._bank.extend(seated)
+        self._swap_first = None
+        self._dirty = True
+        self._render()
+
+    def _seat_the_rest(self):
+        """Seat everyone still waiting, beside their own section where it has
+        a free chair."""
+        if not self._bank:
+            return
+        self._checkpoint()
+        self._extended_rows = []
+        parts = (self._jazz_parts_map(list(self._roster.values()))
+                 if self._cfg.get("jazz_mode") else None)
+
+        def section_of(st):
+            if parts is not None:
+                return sc.jazz_section_of(parts.get(st.get("id")))
+            return (st.get("instrument") or "").strip()
+
+        waiting, self._bank = list(self._bank), []
+        for s in waiting:
+            if (parts is None and self._cfg.get("separate_percussion")
+                    and sc.family(s.get("instrument")) == "Percussion"):
+                self._perc.append(s)
+                continue
+            r, c = self._seat_for_newcomer(s, section_of)
+            self._rows[r][c] = s
+        self._dirty = True
+        self._render()
+
+    # ─────────────────────────────────────────── chairs, view, flip ────
+
+    def _write_caps(self):
+        self._caps = [len(row) for row in self._rows]
+        self._cfg["row_caps"] = ",".join(str(n) for n in self._caps)
+
+    def _add_chair(self, r, end="last"):
+        if not (0 <= r < len(self._rows)):
+            return
+        self._checkpoint()
+        self._press = None
+        if end == "first":
+            self._rows[r].insert(0, None)
+        else:
+            self._rows[r].append(None)
+        self._write_caps()
+        self._swap_first = None
+        self._dirty = True
+        self._render()
+
+    def _remove_chair(self, key):
+        r, c = key
+        if not isinstance(r, int) or self._seat_get(key) or len(self._rows[r]) <= 1:
+            return
+        self._checkpoint()
+        del self._rows[r][c]
+        self._write_caps()
+        self._swap_first = None
+        self._dirty = True
+        self._render()
+
+    def _toggle_view(self):
+        self._checkpoint()
+        self._cfg["view"] = "rows" if self._cfg.get("view") == "arcs" else "arcs"
+        self._remember_layout()
+        self._swap_first = None
+        self._render()
+
+    def _toggle_flip(self):
+        self._checkpoint()
+        self._cfg["flip"] = not self._cfg.get("flip", False)
+        self._remember_layout()
+        self._swap_first = None
+        self._render()
+
+    def _on_canvas_menu(self, event):
+        seat = self._seat_at(self._canvas.canvasx(event.x),
+                             self._canvas.canvasy(event.y))
+        if seat is None or seat[0] == "J":
+            return
+        who = self._seat_get(seat)
+        menu = tk.Menu(self, tearoff=0)
+        if who and not who.get("reserved"):
+            menu.add_command(
+                label="Take %s off the chart (to Not Seated)" % who.get("name"),
+                command=lambda: self._send_to_bank(seat))
+            why = self._flagged.get(seat)
+            if why:
+                menu.add_separator()
+                for line in why:
+                    menu.add_command(label="🚩 " + line, state=DISABLED)
+        elif isinstance(seat[0], int):
+            if who and who.get("reserved"):
+                menu.add_command(label="Make this an ordinary empty chair",
+                                 command=lambda: self._swap_reserved(seat, None))
+            else:
+                menu.add_command(label="Mark this chair reserved",
+                                 command=lambda: self._swap_reserved(
+                                     seat, sc._reserved()))
+                if len(self._rows[seat[0]]) > 1:
+                    menu.add_command(label="Remove this chair",
+                                     command=lambda: self._remove_chair(seat))
+        if menu.index(END) is None:
+            return
+        try:
+            menu.tk_popup(event.x_root, event.y_root)
+        finally:
+            menu.grab_release()
+
+    def _swap_reserved(self, seat, value):
+        self._checkpoint()
+        self._seat_set(seat, value)
+        self._dirty = True
+        self._render()
+
+    def _on_canvas_click(self, seat):
         occupant = self._seat_get(seat)
+        if self._bank_pick is not None and self._swap_first is None:
+            # A name chosen in the Not Seated list, then a chair.
+            self._place_from_bank(self._bank_pick, seat)
+            return
         if self._swap_first is None:
             if occupant is None:
                 return
             self._swap_first = seat
             self._highlight(seat)
         else:
-            self._checkpoint()
-            a = self._swap_first
-            va, vb = self._seat_get(a), self._seat_get(seat)
-            self._seat_set(a, vb)
-            self._seat_set(seat, va)
+            self._swap_seats(self._swap_first, seat)
             self._swap_first = None
-            self._dirty = True
-            self._render()
+            self._canvas.delete("hl")
+
+    # ─────────────────────────────────────────────── check for problems ───
+
+    def _behind_map(self):
+        centers = {k: self._seat_center(k) for k in self._seat_boxes
+                   if isinstance(k[0], int)}
+        return sc.seats_behind(centers)
+
+    def _problems(self):
+        return sc.seating_problems(
+            self._rows, self._perc, self._conflict_set(),
+            together=self._cfg.get("together") or None,
+            behind=self._behind_map())
+
+    def _pin_notes(self):
+        """Accommodations that carry a note: nothing a program can check, so
+        they are listed for the teacher to look at."""
+        on_chart = {x.get("name"): x for row in self._rows for x in row
+                    if x and not x.get("reserved")}
+        on_chart.update({x.get("name"): x for x in self._perc if x})
+        return ["%s: %s" % (n, x.get("note")) for n, x in sorted(on_chart.items())
+                if (x.get("note") or "").strip()]
+
+    def _check_problems(self):
+        if not self._has_arrangement():
+            Messagebox.show_info("Choose a group first.", title="Nothing to Check",
+                                 parent=self)
+            return
+        self._flags_on = True
+        self._render()
+        dlg = _ProblemsDialog(self.winfo_toplevel(), self)
+        self.wait_window(dlg)
+        if not self._flagged and not dlg.keep_flags:
+            self._flags_on = False
+        self._render()
+
+    def _hide_flags(self):
+        self._flags_on = False
+        self._render()
+
+    def _fix_problems(self):
+        """Mend what can be mended, moving as few students as possible.
+        Returns (fixed, [problems left])."""
+        before = self._problems()
+        if not before:
+            return 0, []
+        self._checkpoint()
+        rows = self._rows
+        by_kind = {}
+        for p in before:
+            by_kind.setdefault(p["kind"], []).append(p)
+
+        def ids_of(kinds):
+            out = set()
+            for k in kinds:
+                for p in by_kind.get(k, []):
+                    for seat in p["seats"]:
+                        x = self._seat_get(seat)
+                        if x:
+                            out.add(x.get("id"))
+            return out
+
+        row_ids = ids_of(("front", "back"))
+        if row_ids:
+            sc.apply_row_pins(rows, self._caps, only=row_ids)
+        for p in by_kind.get("edge", []):
+            self._fix_edge(p["names"][0])
+        if by_kind.get("together"):
+            sc.apply_together(rows, self._cfg.get("together") or [])
+        for row in rows:
+            for x in [x for x in row if x and not x.get("reserved")
+                      and int(x.get("buffer") or 0) > 0]:
+                c = next(i for i, y in enumerate(row) if y is x)
+                want = int(x.get("buffer") or 0)
+                if sc.empty_beside(row, c) < min(want, 2):
+                    sc.open_seats_beside(row, c, want)
+        self._write_caps()
+        # Who is behind whom is read off the picture, so draw the room as it
+        # now stands before pulling the keep-apart pairs apart.
+        self._render()
+        sc.separate_by_swaps(rows, self._conflict_set(), self._behind_map())
+        self._dirty = True
+        self._flags_on = True
+        self._render()
+        left = self._problems()
+        return max(0, len(before) - len(left)), left
+
+    def _fix_edge(self, name):
+        """Trade an end-of-row student with whoever sits at the nearer end of
+        their own row, so they stay with their section's row."""
+        for row in self._rows:
+            c = next((i for i, x in enumerate(row)
+                      if x and not x.get("reserved") and x.get("name") == name),
+                     None)
+            if c is None:
+                continue
+            occupied = [i for i, x in enumerate(row) if x and not x.get("reserved")]
+            for e in sorted((occupied[0], occupied[-1]), key=lambda e: abs(e - c)):
+                other = row[e]
+                if e != c and not other.get("pref") and not int(
+                        other.get("buffer") or 0):
+                    row[c], row[e] = row[e], row[c]
+                    return
+            return
+
+    # ─────────────────────────────────────────── split into class charts ───
+
+    def _class_tags(self):
+        """The classes on this chart, in the order they were chosen, each with
+        the ids of its students."""
+        tags = {}
+        for s in self._roster.values():
+            for tag in s.get("classes") or []:
+                tags.setdefault(tuple(tag), set()).add(s["id"])
+        return tags
+
+    def _sync_split_button(self):
+        try:
+            want = len(self._class_tags()) > 1
+            if want != bool(self._split_btn.winfo_manager()):
+                if want:
+                    self._split_btn.pack(side=LEFT, padx=1,
+                                         after=self._sort_box)
+                else:
+                    self._split_btn.pack_forget()
+                self._ribbon._schedule()
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _split_by_class(self):
+        tags = self._class_tags()
+        if len(tags) < 2:
+            Messagebox.show_info(
+                "This chart has one class in it. Splitting is for a chart "
+                "that combines class periods or ensembles.",
+                title="One Class", parent=self)
+            return
+        base = self._name_var.get().strip() or "Untitled Chart"
+        choices = [(tag, self._class_label(tag), len(ids),
+                    len(sc.split_layout(self._rows, ids)))
+                   for tag, ids in tags.items()]
+        orphans = sorted(s["name"] for s in self._roster.values()
+                         if not s.get("classes"))
+        self._refresh_chart_list()
+        taken = {(c["name"] or "").strip().lower() for c in self._charts}
+        dlg = _SplitDialog(self.winfo_toplevel(), base, choices, taken,
+                           orphans)
+        self.wait_window(dlg)
+        if not dlg.result:
+            return
+        made = []
+        try:
+            for tag, name, n_rows in dlg.result:
+                made.append(self._save_class_chart(tag, tags[tag], name, n_rows))
+        except Exception as e:
+            Messagebox.show_error(f"Could not make the class charts:\n{e}",
+                                  title="Split Failed", parent=self)
+            return
+        self._refresh_chart_list()
+        Messagebox.show_info(
+            "Made %d chart%s:\n\n%s\n\nThis combined chart is unchanged. "
+            "Open a class chart with Load."
+            % (len(made), "" if len(made) == 1 else "s",
+               "\n".join("•  " + m for m in made)),
+            title="Class Charts Made", parent=self)
+
+    def _save_class_chart(self, tag, ids, name, n_rows=None):
+        """One class's chart, saved under ``name``: the combined chart with
+        everybody else's chairs taken out, in ``n_rows`` rows if fewer were
+        asked for."""
+        rows = sc.split_layout(self._rows, ids, n_rows=n_rows)
+
+        def sid(x):
+            return None if not x else ("R" if x.get("reserved") else x.get("id"))
+
+        cfg = json.loads(json.dumps(self._cfg, default=str))
+        cfg["groups"] = [{"ensemble": tag[0], "period": tag[1]}]
+        cfg["ensembles"] = []
+        cfg["extra_students"] = []
+        cfg["row_caps"] = ",".join(str(len(r)) for r in rows) or "8"
+        cfg["together"] = [
+            pair for pair in (cfg.get("together") or [])
+            if all(any(s.get("name") == n and s["id"] in ids
+                       for s in self._roster.values()) for n in pair[:2])]
+        layout = {
+            "rows": [[sid(x) for x in row] for row in rows],
+            "perc": [p.get("id") for p in self._perc if p and p.get("id") in ids],
+            "bank": [q.get("id") for q in self._bank if q.get("id") in ids],
+        }
+        data = {
+            "school_year": self._year(),
+            "name": name,
+            "chart_type": "concert" if cfg.get("view") == "arcs" else "class",
+            "config_json": json.dumps(cfg),
+            "layout_json": json.dumps(layout),
+        }
+        existing = next((c for c in self.db.get_seating_charts(None)
+                         if (c["name"] or "").strip().lower() == name.lower()),
+                        None)
+        if existing:
+            self.db.update_seating_chart(existing["id"], data)
+        else:
+            self.db.add_seating_chart(data)
+        return name
 
     def _highlight(self, seat):
         box = self._seat_boxes.get(seat)
@@ -1431,28 +2190,13 @@ class SeatingChartView(ttk.Frame):
         as its biggest section — this drops stray periods that come from a
         student's OTHER classes).  Jazz ensembles meet before school as a club,
         so they get an empty period list (whole-ensemble only)."""
-        from collections import Counter
         year = self._student_year()
         out = {}
         for e in self._roster_ensembles(year):
             studs = self.main_db.get_students_for_email(school_year=year, ensemble=e)
             if not studs:
                 continue
-            if "jazz" in e.lower():
-                out[e] = []
-                continue
-            cnt = Counter()
-            for r in studs:
-                for p in (r["class_periods"] or "").split(","):
-                    p = p.strip()
-                    if p:
-                        cnt[p] += 1
-            if not cnt:
-                out[e] = []
-                continue
-            mx = max(cnt.values())
-            out[e] = sorted([p for p, c in cnt.items() if c >= mx * 0.5],
-                            key=lambda x: (len(x), x))
+            out[e] = self._real_periods(e, studs)
         return out
 
     def _roster_diagnostic(self):
@@ -1512,7 +2256,7 @@ class SeatingChartView(ttk.Frame):
         groups = self._groups()
         extra = self._cfg.get("extra_students") or []
         if not groups and not extra:
-            self._roster_lbl.config(text="No group chosen yet.\nClick “Choose group…” to begin.")
+            self._roster_lbl.config(text="")
             return
         import class_registry as cr
         parts = [f"{cr.short_class_label(g['ensemble'])}"
@@ -1522,7 +2266,7 @@ class SeatingChartView(ttk.Frame):
         if extra:
             txt += f"  (+{len(extra)} added)"
         n = len(self._resolve_roster())
-        self._roster_lbl.config(text=f"{txt}\n{n} students")
+        self._roster_lbl.config(text=f"{txt}  ({n} students)")
 
     def _section_list(self):
         """The instrument sections on this chart, in their placement order.
@@ -1591,10 +2335,6 @@ class SeatingChartView(ttk.Frame):
             self._regenerate()
         else:
             self._regenerate(from_layout=keep)
-
-    def _open_student_setup(self):
-        roster = self._resolve_roster()
-        _StudentSetupDialog(self.winfo_toplevel(), self, roster)
 
     # ─────────────────────────────────────────────────────── chart CRUD ───────
 
@@ -1694,7 +2434,8 @@ class SeatingChartView(ttk.Frame):
     def _has_arrangement(self):
         """Is anybody actually seated?  An empty grid has nothing to keep."""
         return (any(x for row in (self._rows or []) for x in row)
-                or any(p for p in (self._perc or [])))
+                or any(p for p in (self._perc or []))
+                or bool(self._bank))
 
     def _layout_ids(self):
         def sid(x):
@@ -1707,6 +2448,7 @@ class SeatingChartView(ttk.Frame):
             "rows": [[sid(x) for x in row] for row in self._rows],
             "perc": [p.get("id") for p in (self._perc or [])
                      if p and not p.get("reserved")],
+            "bank": [q.get("id") for q in self._bank],
         }
 
     def _save_chart(self):
@@ -1987,18 +2729,95 @@ class SeatingChartView(ttk.Frame):
     # ─────────────────────────────────────────────────────── AI assistant ────
 
     def _ai_assistant(self):
-        roster = self._resolve_roster()
-        if not roster:
+        if not self._resolve_roster():
             Messagebox.show_info("Choose students first.", title="No Students", parent=self)
             return
-        roster_lines = "\n".join(
-            f"- {s['name']} — {s.get('instrument') or 'unknown'}" for s in roster)
-        sections = sorted({(s.get("instrument") or "") for s in roster if s.get("instrument")})
-        _AIDialog(self.winfo_toplevel(), self.base_dir, roster_lines, sections, self._apply_ai)
+        _AIDialog(self.winfo_toplevel(), self.base_dir, self._ai_context,
+                  self._apply_ai)
+
+    def _ai_context(self):
+        """The chart as it stands, in words, for the assistant to read: it can
+        only move a student sensibly if it can see where everybody is."""
+        def tag(x):
+            bits = [x.get("instrument") or "?"]
+            if len(self._class_tags()) > 1:
+                bits += [self._class_label(t) for t in x.get("classes") or []]
+            return "%s (%s)" % (x.get("name"), ", ".join(bits))
+
+        def cell(i, x):
+            if not x:
+                return "%d: empty" % (i + 1)
+            if x.get("reserved"):
+                return "%d: reserved" % (i + 1)
+            return "%d: %s" % (i + 1, tag(x))
+
+        cfg = self._cfg
+        lines = ["ROOM", "Drawn as %s, front of the room at the %s. Seat 1 of "
+                 "each row is stage right (the audience's left)."
+                 % ("arcs" if cfg.get("view") == "arcs" else "straight rows",
+                    "bottom" if cfg.get("flip") else "top"),
+                 "Students are grouped: %s." % _SORT_WORDS.get(
+                     cfg.get("sort_mode") or "", "fully shuffled"),
+                 "", "CHART (front row first)"]
+        for r, row in enumerate(self._rows):
+            lines.append("Row %d (%d chairs): %s" % (
+                r + 1, len(row), "; ".join(cell(i, x) for i, x in enumerate(row))))
+        perc = [x for x in self._perc if x]
+        if perc:
+            lines.append("Percussion row (behind the last row): "
+                         + "; ".join(tag(x) for x in perc))
+        rhythm = [x for x in (getattr(self, "_jazz_rhythm", None) or []) if x]
+        if rhythm:
+            lines.append("Rhythm section (beside the band): "
+                         + "; ".join(tag(x) for x in rhythm))
+        lines += ["", "NOT SEATED: " + ("; ".join(tag(x) for x in self._bank)
+                                        or "nobody")]
+        tags = self._class_tags()
+        if len(tags) > 1:
+            lines.append("CLASSES ON THIS CHART: " + "; ".join(
+                "%s (%d students)" % (self._class_label(t), len(ids))
+                for t, ids in tags.items()))
+        year = self._year()
+        on_chart = {s["name"] for s in self._roster.values()}
+        pairs = ["%s & %s" % (c["name_a"], c["name_b"])
+                 for c in self.db.get_seating_conflicts(year)
+                 if c["name_a"] in on_chart and c["name_b"] in on_chart]
+        lines.append("KEEP APART: " + ("; ".join(pairs) or "none"))
+        pins = []
+        for s in self._roster.values():
+            bits = []
+            if s.get("pref") and s.get("pref") != "none":
+                bits.append({"front": "front row", "back": "back row",
+                             "edge": "end of a row"}.get(s["pref"], s["pref"]))
+            if int(s.get("buffer") or 0):
+                bits.append("%d empty beside" % int(s["buffer"]))
+            if s.get("note"):
+                bits.append("note: " + s["note"])
+            if bits:
+                pins.append("%s (%s)" % (s["name"], ", ".join(bits)))
+        lines.append("ACCOMMODATIONS: " + ("; ".join(pins) or "none"))
+        together = ["%s & %s" % (a, b) for a, b in
+                    (p[:2] for p in cfg.get("together") or [] if len(p) >= 2)]
+        if together:
+            lines.append("SEAT TOGETHER: " + "; ".join(together))
+        problems = self._problems()
+        lines.append("PROBLEMS RIGHT NOW: " + (
+            " ".join(p["text"] for p in problems) or "none"))
+        n = len(self._rows)
+        areas = []
+        for inst, z in (cfg.get("section_zones") or {}).items():
+            cells = sc.zone_cells(z, n)
+            if cells:
+                areas.append("%s: %s" % (inst, _ConfigurationDialog._zone_words(
+                    set(cells))))
+        lines.append("SECTION AREAS: " + ("; ".join(areas) or "none set"))
+        lines.append("SECTIONS: " + ", ".join(self._section_list()))
+        return "\n".join(lines)
 
     @_undoable
     def _apply_ai(self, data):
-        """Apply LLM-parsed constraints/swaps to the chart.  Returns a summary."""
+        """Carry out what the assistant asked for.  Returns a summary of what
+        was actually done, in the teacher's words."""
         if not isinstance(data, dict):
             return "The assistant didn't return anything usable."
         before = self._student_rules()
@@ -2007,112 +2826,320 @@ class SeatingChartView(ttk.Frame):
         applied = []
         year = self._year()
 
-        for pair in data.get("keep_apart") or []:
-            if isinstance(pair, (list, tuple)) and len(pair) >= 2:
-                a = names.get(str(pair[0]).lower())
-                b = names.get(str(pair[1]).lower())
-                if a and b and a != b:
-                    self.db.add_seating_conflict(year, a, b)
-                    applied.append(f"keep {a} & {b} apart")
+        def who(raw):
+            """A roster name from whatever the assistant wrote: exact first,
+            then with a trailing "(Flute)" or the like dropped."""
+            key = str(raw or "").strip().lower()
+            if key in names:
+                return names[key]
+            return names.get(key.split("(")[0].strip())
+
+        def pairs_of(key):
+            for pair in data.get(key) or []:
+                if isinstance(pair, (list, tuple)) and len(pair) >= 2:
+                    a, b = who(pair[0]), who(pair[1])
+                    if a and b and a != b:
+                        yield a, b
+
+        # ── rules about particular students ──
+        existing = {frozenset({c["name_a"], c["name_b"]}): c["id"]
+                    for c in self.db.get_seating_conflicts(year)}
+        for a, b in pairs_of("keep_apart"):
+            if frozenset({a, b}) not in existing:
+                self.db.add_seating_conflict(year, a, b)
+            applied.append(f"keep {a} & {b} apart")
+        for a, b in pairs_of("remove_keep_apart"):
+            cid = existing.get(frozenset({a, b}))
+            if cid is not None:
+                self.db.delete_seating_conflict(cid)
+                applied.append(f"{a} & {b} may sit together again")
 
         for p in data.get("placements") or []:
             if not isinstance(p, dict):
                 continue
-            nm = names.get(str(p.get("name", "")).lower())
+            nm = who(p.get("name"))
             if not nm:
                 continue
-            row = (p.get("row") or "none").lower()
+            row = str(p.get("row") or "none").lower()
             row = row if row in ("front", "back", "edge") else "none"
             try:
-                eb = int(p.get("empty_beside") or 0)
+                eb = max(0, min(2, int(p.get("empty_beside") or 0)))
             except (TypeError, ValueError):
                 eb = 0
             note = str(p.get("note") or "")
             if row == "none" and eb == 0 and not note:
                 self.db.clear_seating_pin(year, nm)
+                applied.append(f"{nm}: accommodation removed")
             else:
                 self.db.set_seating_pin(year, nm, row, note, buffer=eb)
-            applied.append(f"{nm}: {row}" + (f" +{eb} empty" if eb else ""))
+                applied.append(f"{nm}: {row}" + (f" +{eb} empty" if eb else ""))
 
-        # Seat pairs side by side.
-        together = []
-        for pair in data.get("seat_together") or []:
-            if isinstance(pair, (list, tuple)) and len(pair) >= 2:
-                a = names.get(str(pair[0]).lower())
-                b = names.get(str(pair[1]).lower())
-                if a and b and a != b:
-                    together.append([a, b])
-                    applied.append(f"seat {a} by {b}")
+        together = [[a, b] for a, b in pairs_of("seat_together")]
         if together:
             self._cfg["together"] = together
+            applied.extend(f"seat {a} by {b}" for a, b in together)
 
+        # ── things that rebuild the whole chart ──
         known = {(s.get("instrument") or "") for s in self._resolve_roster()}
-        so = data.get("section_order") or []
+        sections = set(self._section_list()) | known
+        so = [i for i in (data.get("section_order") or []) if i in sections]
         if so:
-            so = [i for i in so if i in known]
-            if so:
-                self._cfg["section_order"] = so
-                self._ensure_sections_mode()   # section order only applies when grouped
-                rebuild = True
-                applied.append("section order updated")
-
-        zdata = data.get("zones") or {}
-        if isinstance(zdata, dict) and zdata:
-            n_rows = len(sc.parse_row_caps(self._cfg.get("row_caps") or "8"))
-            zones = {}
-            for inst, rws in zdata.items():
-                if inst not in known:
-                    continue
-                if isinstance(rws, (int, str)):
-                    rws = [rws]
-                vals = []
-                for x in rws or []:
-                    try:
-                        v = int(x)
-                    except (TypeError, ValueError):
-                        continue
-                    if 1 <= v <= n_rows:
-                        vals.append(v)
-                if vals:
-                    zones[inst] = sorted(set(vals))
-            if zones:
-                self._cfg["zones"] = {**(self._cfg.get("zones") or {}), **zones}
-                self._ensure_sections_mode()
-                rebuild = True
-                applied.append("row zones updated")
-
-        # "shuffle the winds" etc.
-        if data.get("shuffle_neighbors") or data.get("shuffle"):
+            self._cfg["section_order"] = so
             self._ensure_sections_mode()
-            self._cfg["seed"] = random.randint(1, 10_000_000)
-            self._cfg["shuffle_members"] = True
             rebuild = True
-            applied.append("shuffled neighbors")
+            applied.append("section order updated")
 
-        # Moving sections or shuffling means a new arrangement.  Anything about
-        # particular students changes only those students.
-        if rebuild:
+        n_rows = len(sc.parse_row_caps(self._cfg.get("row_caps") or "8"))
+        areas = data.get("section_areas")
+        if isinstance(areas, dict) and areas:
+            zones = dict(self._cfg.get("section_zones") or {})
+            for inst, spec in areas.items():
+                if inst not in sections:
+                    continue
+                if not spec:
+                    zones.pop(inst, None)
+                    continue
+                if not isinstance(spec, dict):
+                    continue
+                cells = set()
+                slices = spec.get("slices") or list(range(1, sc.ZONE_SLICES + 1))
+                for r in spec.get("rows") or []:
+                    for k in slices:
+                        try:
+                            r0, k0 = int(r) - 1, int(k) - 1
+                        except (TypeError, ValueError):
+                            continue
+                        if 0 <= r0 < n_rows and 0 <= k0 < sc.ZONE_SLICES:
+                            cells.add((r0, k0))
+                if cells:
+                    zones[inst] = sc.cells_to_value(cells)
+            self._cfg["section_zones"] = zones
+            self._ensure_sections_mode()
+            rebuild = True
+            applied.append("section areas updated")
+
+        group_by = str(data.get("group_by") or "").lower()
+        if group_by in _SORT_WORDS:
+            self._cfg["sort_mode"] = group_by
+            self._sort_var.set(group_by)
+            self._cfg["shuffle_members"] = False
+            rebuild = True
+            applied.append("grouped " + _SORT_WORDS[group_by])
+
+        shuffle = data.get("shuffle")
+        if shuffle is True or data.get("shuffle_neighbors"):
+            shuffle = "within_sections"
+        shuffle = str(shuffle or "").lower()
+
+        if data.get("optimize"):
+            # Does its own rebuild, fitting the chairs to the students.
+            self._optimize()
+            rebuild = False
+            applied.append("chairs fitted to the group")
+        elif rebuild:
             self._regenerate()
         else:
             self._apply_student_changes(before)
             if together:
                 sc.apply_together(self._rows, together)
-                self._dirty = True
-                self._render()
 
-        swaps = data.get("swaps") or []
-        did_swap = False
-        for pair in swaps:
-            if isinstance(pair, (list, tuple)) and len(pair) >= 2:
-                if self._swap_by_name(names.get(str(pair[0]).lower()),
-                                      names.get(str(pair[1]).lower())):
-                    applied.append(f"swap {pair[0]} ↔ {pair[1]}")
-                    did_swap = True
-        if did_swap:
-            self._dirty = True
+        if shuffle == "everyone":
+            self._shuffle_all()
+            applied.append("shuffled everyone")
+        elif shuffle == "sections":
+            self._shuffle_sections()
+            applied.append("moved the sections around")
+        elif shuffle == "small_groups":
+            self._shuffle_small_groups()
+            applied.append("shuffled into 2s and 3s")
+        elif shuffle == "within_sections":
+            self._shuffle_members()
+            applied.append("shuffled within sections")
+
+        # ── chairs ──
+        sizes = data.get("row_sizes")
+        if isinstance(sizes, list) and sizes:
+            caps = []
+            for v in sizes[:sc.MAX_ROWS]:
+                try:
+                    if int(v) > 0:
+                        caps.append(int(v))
+                except (TypeError, ValueError):
+                    pass
+            if caps:
+                self._cfg["row_caps"] = ",".join(str(c) for c in caps)
+                self._regenerate(from_layout=self._layout_ids())
+                applied.append("rows set to " + ", ".join(str(c) for c in caps))
+        for item in data.get("add_chairs") or []:
+            if not isinstance(item, dict):
+                continue
+            try:
+                r = int(item.get("row")) - 1
+                count = max(1, min(10, int(item.get("count") or 1)))
+            except (TypeError, ValueError):
+                continue
+            if 0 <= r < len(self._rows):
+                for _ in range(count):
+                    if str(item.get("end") or "").lower() in ("left", "first",
+                                                              "stage right"):
+                        self._rows[r].insert(0, None)
+                    else:
+                        self._rows[r].append(None)
+                self._write_caps()
+                applied.append(f"{count} chair{'s' if count > 1 else ''} "
+                               f"added to row {r + 1}")
+
+        # ── a whole new arrangement ──
+        arrangement = data.get("arrangement")
+        if isinstance(arrangement, dict):
+            arrangement = arrangement.get("rows")
+        if isinstance(arrangement, list) and arrangement:
+            applied.append(self._apply_ai_arrangement(arrangement, who))
+
+        # ── single students ──
+        for m in data.get("moves") or []:
+            if not isinstance(m, dict):
+                continue
+            nm = who(m.get("name"))
+            try:
+                r, c = int(m.get("row")) - 1, int(m.get("seat")) - 1
+            except (TypeError, ValueError):
+                continue
+            if nm and self._move_by_name(nm, r, c):
+                applied.append(f"{nm} to row {r + 1}, seat {c + 1}")
+        for a, b in pairs_of("swaps"):
+            if self._swap_by_name(a, b):
+                applied.append(f"swapped {a} and {b}")
+        for raw in data.get("unseat") or []:
+            nm = who(raw)
+            seat = self._find_seat_by_name(nm) if nm else None
+            if seat and seat[0] != "J":
+                s = self._seat_get(seat)
+                if seat[0] == "P":
+                    self._perc = [q for q in self._perc if q is not s]
+                else:
+                    self._seat_set(seat, None)
+                self._bank.append(s)
+                applied.append(f"{nm} taken off the chart")
+
+        # ── how it is drawn ──
+        view = str(data.get("view") or "").lower()
+        if view in ("rows", "arcs") and view != self._cfg.get("view"):
+            self._cfg["view"] = view
+            applied.append("drawn as " + view)
+        front = str(data.get("front") or "").lower()
+        if front in ("top", "bottom") and (front == "bottom") != bool(
+                self._cfg.get("flip")):
+            self._cfg["flip"] = front == "bottom"
+            applied.append("front of the room at the " + front)
+        colors = str(data.get("colors") or "").lower()
+        if colors in ("row", "section", "none"):
+            self._cfg["color_mode"] = colors
+            applied.append("colors: " + colors)
+        shown = str(data.get("names") or "").lower()
+        if shown in ("first", "last_initial", "last_full"):
+            self._cfg["name_display"] = shown
+            self._regenerate(from_layout=self._layout_ids())
+            applied.append("names changed")
+        if isinstance(data.get("show_instrument"), bool):
+            self._cfg["show_instrument"] = data["show_instrument"]
+            applied.append("instrument labels "
+                           + ("on" if data["show_instrument"] else "off"))
+
+        self._dirty = True
+        self._render()
+
+        if data.get("fix_problems"):
+            fixed, left = self._fix_problems()
+            applied.append("fixed %d problem%s%s" % (
+                fixed, "" if fixed == 1 else "s",
+                (", %d left for you" % len(left)) if left else ""))
+        elif data.get("check"):
+            self._flags_on = True
             self._render()
+            n = len(self._problems())
+            applied.append("%d problem%s flagged on the chart"
+                           % (n, "" if n == 1 else "s") if n
+                           else "checked: no problems")
+        if data.get("split_by_class"):
+            self.after(50, self._split_by_class)
+            applied.append("opening Split into Class Charts")
 
-        return "; ".join(applied) if applied else "No matching changes were found."
+        return "; ".join(a for a in applied if a) if applied else ""
+
+    def _apply_ai_arrangement(self, spec, who):
+        """Seat the room exactly as listed.  Anyone left out is not dropped:
+        they wait under Not Seated, where a slip by the assistant is obvious."""
+        by_name = {s["name"]: s for s in self._roster.values()}
+        used = set()
+        rows = []
+        for line in spec[:sc.MAX_ROWS]:
+            if not isinstance(line, list):
+                continue
+            row = []
+            for cell in line:
+                text = str(cell or "").strip()
+                nm = who(text) if text else None
+                if text.lower() == "reserved":
+                    row.append(sc._reserved())
+                elif nm and nm not in used:
+                    used.add(nm)
+                    row.append(by_name[nm])
+                else:
+                    row.append(None)
+            if row:
+                rows.append(row)
+        if not rows:
+            return ""
+        self._rows = rows
+        self._write_caps()
+        self._perc = [q for q in self._perc if q and q.get("name") not in used]
+        aside = ({q.get("id") for q in self._perc}
+                 | {q.get("id") for q in (getattr(self, "_jazz_rhythm", None)
+                                          or []) if q})
+        self._bank = [s for s in self._roster.values()
+                      if s["name"] not in used and s["id"] not in aside]
+        self._unseated = []
+        self._auto_added = []
+        return "seated %d students as listed%s" % (
+            len(used), (" (%d left under Not Seated)" % len(self._bank))
+            if self._bank else "")
+
+    def _move_by_name(self, name, r, c):
+        """Put one student in one chair.  Whoever was there takes the seat
+        the student left, or waits under Not Seated if they came from there."""
+        if not (0 <= r < len(self._rows)) or c < 0:
+            return False
+        row = self._rows[r]
+        if c >= len(row):
+            if c - len(row) >= 4:
+                return False
+            row.extend([None] * (c + 1 - len(row)))
+            self._write_caps()
+        src = self._find_seat_by_name(name)
+        if src == (r, c):
+            return True
+        was = row[c]
+        if src is None:
+            s = next((q for q in self._bank if q.get("name") == name), None)
+            if s is None:
+                return False
+            self._bank = [q for q in self._bank if q is not s]
+            row[c] = s
+            if was and not was.get("reserved"):
+                self._bank.append(was)
+            return True
+        if src[0] == "J":
+            return False
+        s = self._seat_get(src)
+        if src[0] == "P":
+            self._perc = [q for q in self._perc if q is not s]
+            if was and not was.get("reserved"):
+                self._bank.append(was)
+        else:
+            self._seat_set(src, was)
+        row[c] = s
+        return True
 
     def _find_seat_by_name(self, name):
         for r, row in enumerate(self._rows):
@@ -2889,7 +3916,6 @@ class _ConfigurationDialog(ttk.Toplevel):
         self._program = program
         self._level = level
         self._jazz = bool(jazz)
-        self._zone_vars = {}
         self.title("Configuration")
         self.grab_set()
         self.lift()
@@ -3021,8 +4047,12 @@ class _ConfigurationDialog(ttk.Toplevel):
         # -- RIGHT: concert seating --------------------------------------
         head(right, "Jazz seating" if self._jazz else "Concert seating", top=0)
         self._sections = list(sections or [])
-        self._zones = {i: sc.zone_list((cfg.get("section_zones") or {}).get(i))
-                       for i in self._sections}
+        # {section: {(row, slice)}} -- see sc.zone_cells.  Charts saved with
+        # the nine numbered zones read as the same seats they always were.
+        n_now = len(caps)
+        self._zones = {
+            i: set(sc.zone_cells((cfg.get("section_zones") or {}).get(i), n_now))
+            for i in self._sections}
         self._last_sel = None
         self._touched = False
         self._cleared = False
@@ -3037,25 +4067,24 @@ class _ConfigurationDialog(ttk.Toplevel):
             self._list = None
         else:
             ttk.Label(right, text=(
-                          "Click a section, then the zones above it may use. "
-                          "Two or more zones make one bigger box (1 and 4 "
-                          "keep the flutes on that side and out of the "
-                          "middle).  Sections without a zone keep the "
-                          "standard big-band rows."
+                          "1. Click a section below.   2. Click (or drag "
+                          "across) the boxes of the room it should sit in. "
+                          "Sections with no boxes keep the standard big-band "
+                          "rows."
                           if self._jazz else
-                          "Click a section, then the zones above it may use. "
-                          "Two or more zones make one bigger box (1 and 4 "
-                          "keep the flutes on that side and out of the "
-                          "middle).  No zone: the section flows.  Top of "
-                          "the list is seated first, nearest the front."),
+                          "1. Click a section below.   2. Click (or drag "
+                          "across) the boxes of the room it should sit in. "
+                          "Sections with no boxes flow in around the others; "
+                          "top of the list is seated first, nearest the "
+                          "front."),
                       font=("Segoe UI", 8), foreground=muted_fg(),
-                      wraplength=300, justify=LEFT).pack(anchor=W, pady=(6, 2))
+                      wraplength=330, justify=LEFT).pack(anchor=W, pady=(6, 2))
             sec = ttk.Frame(right); sec.pack(fill=BOTH, expand=True)
             # exportselection=False: with Tk's default the list DROPS its
             # selection the moment a box beside it takes focus, which is why
             # setting a zone used to do nothing at all.
-            self._list = tk.Listbox(sec, height=9, activestyle="dotbox",
-                                    exportselection=False, width=30)
+            self._list = tk.Listbox(sec, height=7, activestyle="dotbox",
+                                    exportselection=False, width=34)
             self._list.pack(side=LEFT, fill=BOTH, expand=True)
             self._list.bind("<<ListboxSelect>>", lambda e: self._on_select())
             side = ttk.Frame(sec); side.pack(side=LEFT, fill=Y, padx=(8, 0))
@@ -3063,7 +4092,7 @@ class _ConfigurationDialog(ttk.Toplevel):
                        command=lambda: self._move(-1)).pack(fill=X, pady=2)
             ttk.Button(side, text="▼ Down", bootstyle=(SECONDARY, OUTLINE),
                        command=lambda: self._move(1)).pack(fill=X, pady=2)
-            ttk.Button(side, text="Clear zones", bootstyle=(SECONDARY, OUTLINE),
+            ttk.Button(side, text="Clear boxes", bootstyle=(SECONDARY, OUTLINE),
                        command=self._clear_zone).pack(fill=X, pady=(10, 0))
             ttk.Button(right, text="\u21ba  Standard %s seating"
                                    % ("jazz" if self._jazz else "concert"),
@@ -3078,56 +4107,178 @@ class _ConfigurationDialog(ttk.Toplevel):
                       font=("Segoe UI", 8), foreground=muted_fg(),
                       wraplength=300, justify=LEFT).pack(anchor=W)
             self._refresh_list(0)
+        for v in self._rows:
+            v.trace_add("write", lambda *_a: self._draw_zone_grid())
+        self._draw_zone_grid()
 
         from ui.theme import fit_window
-        fit_window(self, 880, 560)
+        fit_window(self, 920, 560)
+
+    # The room, drawn: one band per row of the chart, six boxes across.  A
+    # section's place is set by clicking the boxes themselves.  These were
+    # nine numbered toggle buttons, which the theme drew in pale gray on gray
+    # until one was pressed -- they read as switched off, and the whole tool
+    # as having lost its buttons.
+
+    _CELL_W, _CELL_H, _GRID_LEFT, _GRID_TOP = 50, 26, 52, 20
+    _SEL, _SEL_EDGE, _USED = "#1a73e8", "#0d47a1", "#dbe9fb"
 
     def _zone_legend(self, parent):
-        """The nine zones drawn as the room, so the numbers need no
-        explaining -- and each one a button, so a section's zones are set by
-        clicking the room rather than by picking numbers from a list."""
-        box = ttk.Labelframe(parent, text=" The nine zones ", padding=8)
+        box = ttk.Labelframe(parent, text=" Where each section sits ", padding=8)
         box.pack(fill=X)
-        ttk.Label(box, text="Front of the room at the top, as the audience sees it.",
-                  font=("Segoe UI", 8),
-                  foreground=muted_fg()).grid(row=0, column=0, columnspan=4,
-                                              sticky=W, pady=(0, 4))
-        for c, t in enumerate(sc.ZONE_SIDES):
-            ttk.Label(box, text=t, font=("Segoe UI", 8),
-                      foreground=muted_fg()).grid(row=1, column=c + 1, padx=6)
-        for r, depth in enumerate(sc.ZONE_DEPTHS):
-            ttk.Label(box, text=depth, font=("Segoe UI", 8, "bold")).grid(
-                row=r + 2, column=0, sticky=W, padx=(0, 6), pady=2)
-            for c in range(3):
-                z = r * 3 + c + 1
-                var = tk.BooleanVar(value=False)
-                self._zone_vars[z] = var
-                ttk.Checkbutton(box, text=str(z), variable=var, width=4,
-                                bootstyle=(INFO, "toolbutton"),
-                                command=lambda z=z: self._toggle_zone(z)).grid(
-                                    row=r + 2, column=c + 1, padx=6, pady=2)
+        ttk.Label(box, text="The room as the audience sees it, front at the "
+                            "top. Each band is a row of the chart.",
+                  font=("Segoe UI", 8), foreground=muted_fg(),
+                  wraplength=330, justify=LEFT).pack(anchor=W, pady=(0, 4))
+        self._zc = tk.Canvas(
+            box, highlightthickness=0, background="#ffffff",
+            width=self._GRID_LEFT + sc.ZONE_SLICES * self._CELL_W + 4,
+            height=self._GRID_TOP + sc.MAX_ROWS * self._CELL_H + 4)
+        self._zc.pack(anchor=W)
+        self._zc.bind("<ButtonPress-1>", self._zone_press)
+        self._zc.bind("<B1-Motion>", self._zone_drag)
+        self._zc.bind("<Motion>", self._zone_hover)
+        self._zc.bind("<Leave>", lambda e: self._zc.delete("hover"))
+        self._zone_paint = None
 
-    def _show_zones(self, inst):
-        zs = set(self._zones.get(inst) or [])
-        for z, var in self._zone_vars.items():
-            var.set(z in zs)
+    @staticmethod
+    def _short(inst):
+        words = (inst or "").replace("/", " ").split()
+        if len(words) > 1:
+            return "".join(w[0] for w in words[:3]).upper()
+        return (inst or "")[:3]
 
-    def _toggle_zone(self, z):
-        """A zone box was clicked: add it to, or take it off, the selected
-        section.  Several boxes together are one bigger box."""
+    def _zone_cell_at(self, x, y):
+        k = int((x - self._GRID_LEFT) // self._CELL_W)
+        r = int((y - self._GRID_TOP) // self._CELL_H)
+        if 0 <= k < sc.ZONE_SLICES and 0 <= r < self._n_rows():
+            return r, k
+        return None
+
+    def _cells_now(self, inst):
+        """A section's boxes, pulled into the rows the room has right now."""
+        n = self._n_rows()
+        return {(min(r, n - 1), k) for r, k in (self._zones.get(inst) or ())}
+
+    def _draw_zone_grid(self):
+        zc = getattr(self, "_zc", None)
+        if zc is None:
+            return
+        zc.delete("all")
+        n = self._n_rows()
+        W, H, L, T = self._CELL_W, self._CELL_H, self._GRID_LEFT, self._GRID_TOP
+        for i, t in enumerate(("stage right", "center", "stage left")):
+            zc.create_text(L + (2 * i + 1) * W, T - 10, text=t,
+                           font=("Segoe UI", 8), fill="#555555")
+        i = self._selected() if self._list is not None else None
+        current = self._sections[i] if i is not None else None
+        mine = self._cells_now(current) if current else set()
+        others = {}
+        for inst in self._sections:
+            if inst == current:
+                continue
+            for cell in self._cells_now(inst):
+                others.setdefault(cell, []).append(self._short(inst))
+        for r in range(n):
+            zc.create_text(L - 6, T + r * H + H / 2, text="Row %d" % (r + 1),
+                           anchor="e", font=("Segoe UI", 8, "bold"),
+                           fill="#333333")
+            for k in range(sc.ZONE_SLICES):
+                x0, y0 = L + k * W, T + r * H
+                names = others.get((r, k), [])
+                if (r, k) in mine:
+                    fill, edge, ink = self._SEL, self._SEL_EDGE, "#ffffff"
+                    label = "✓ " + self._short(current)
+                else:
+                    fill = self._USED if names else "#ffffff"
+                    edge, ink = "#5f6b7a", "#1f3a5f"
+                    label = " ".join(names[:2]) + (
+                        " +%d" % (len(names) - 2) if len(names) > 2 else "")
+                zc.create_rectangle(x0 + 1, y0 + 1, x0 + W - 1, y0 + H - 1,
+                                    fill=fill, outline=edge, width=1)
+                if label:
+                    zc.create_text(x0 + W / 2, y0 + H / 2, text=label, fill=ink,
+                                   font=("Segoe UI", 7, "bold"
+                                         if (r, k) in mine else "normal"))
+        # The room is split down the middle and into thirds, faintly.
+        for k in (2, 4):
+            zc.create_line(L + k * W, T, L + k * W, T + n * H,
+                           fill="#5f6b7a", width=2)
+
+    def _zone_hover(self, event):
+        self._zc.delete("hover")
+        cell = self._zone_cell_at(event.x, event.y)
+        self._zc.config(cursor="hand2" if cell else "")
+        if cell:
+            r, k = cell
+            x0 = self._GRID_LEFT + k * self._CELL_W
+            y0 = self._GRID_TOP + r * self._CELL_H
+            self._zc.create_rectangle(
+                x0 + 1, y0 + 1, x0 + self._CELL_W - 1, y0 + self._CELL_H - 1,
+                outline=self._SEL, width=3, tags="hover")
+
+    def _zone_press(self, event):
+        self._zone_paint = None
+        cell = self._zone_cell_at(event.x, event.y)
+        if cell is None:
+            return
         i = self._selected() if self._list is not None else None
         if i is None:
-            self._zone_vars[z].set(False)
             return self._need_selection()
         inst = self._sections[i]
-        zs = set(self._zones.get(inst) or [])
-        if z in zs:
-            zs.discard(z)
+        self._zones[inst] = self._cells_now(inst)
+        # The first box decides what the drag does: starting on an empty box
+        # adds every box crossed, starting on a filled one takes them away.
+        self._zone_paint = cell not in self._zones[inst]
+        self._zone_apply(inst, cell, i)
+
+    def _zone_drag(self, event):
+        if self._zone_paint is None:
+            return
+        cell = self._zone_cell_at(event.x, event.y)
+        i = self._selected()
+        if cell is None or i is None:
+            return
+        self._zone_apply(self._sections[i], cell, i)
+
+    def _zone_apply(self, inst, cell, i):
+        cells = self._zones.setdefault(inst, set())
+        if self._zone_paint == (cell in cells):
+            return
+        if self._zone_paint:
+            cells.add(cell)
         else:
-            zs.add(z)
-        self._zones[inst] = sorted(zs)
+            cells.discard(cell)
         self._mark()
         self._refresh_list(i)
+
+    @staticmethod
+    def _zone_words(cells):
+        """A section's boxes in a few words, for the list."""
+        if not cells:
+            return ""
+        rows = sorted({r + 1 for r, _k in cells})
+        runs, start, prev = [], rows[0], rows[0]
+        for r in rows[1:] + [None]:
+            if r is not None and r == prev + 1:
+                prev = r
+                continue
+            runs.append(str(start) if start == prev else "%d-%d" % (start, prev))
+            start = prev = r
+        where = ("row " if len(rows) == 1 else "rows ") + ", ".join(runs)
+        per_row = {}
+        for r, k in cells:
+            per_row.setdefault(r, set()).add(k)
+        shapes = {frozenset(v) for v in per_row.values()}
+        names = {frozenset({0, 1}): "stage right", frozenset({2, 3}): "center",
+                 frozenset({4, 5}): "stage left", frozenset({0}): "far stage right",
+                 frozenset({5}): "far stage left",
+                 frozenset({0, 1, 2}): "stage right half",
+                 frozenset({3, 4, 5}): "stage left half",
+                 frozenset(range(6)): "all the way across"}
+        if len(shapes) == 1 and next(iter(shapes)) in names:
+            return "%s, %s" % (where, names[next(iter(shapes))])
+        return "%s, %d box%s" % (where, len(cells), "" if len(cells) == 1 else "es")
 
     # -- section list helpers --------------------------------------------
     def _n_rows(self):
@@ -3156,26 +4307,22 @@ class _ConfigurationDialog(ttk.Toplevel):
     def _refresh_list(self, select_idx=None):
         self._list.delete(0, END)
         for inst in self._sections:
-            zs = self._zones.get(inst) or []
-            tag = ""
-            if zs:
-                tag = "   →  zone%s %s" % ("s" if len(zs) > 1 else "",
-                                           ", ".join(str(z) for z in zs))
-            self._list.insert(END, inst + tag)
+            words = self._zone_words(self._cells_now(inst))
+            self._list.insert(END, inst + ("   →  " + words if words else ""))
         self._list.selection_clear(0, END)
         if select_idx is not None and 0 <= select_idx < len(self._sections):
             self._list.selection_set(select_idx)
             self._list.activate(select_idx)
             self._list.see(select_idx)
             self._last_sel = select_idx
-            self._on_select()
+        self._draw_zone_grid()
 
     def _on_select(self):
         sel = self._list.curselection()
         if not sel:
             return
         self._last_sel = sel[0]
-        self._show_zones(self._sections[sel[0]])
+        self._draw_zone_grid()
 
     def _mark(self):
         self._touched = True
@@ -3196,8 +4343,7 @@ class _ConfigurationDialog(ttk.Toplevel):
         i = self._selected()
         if i is None:
             return self._need_selection()
-        self._zones[self._sections[i]] = []
-        self._show_zones(self._sections[i])
+        self._zones[self._sections[i]] = set()
         self._mark()
         self._refresh_list(i)
 
@@ -3206,9 +4352,7 @@ class _ConfigurationDialog(ttk.Toplevel):
         front-to-back order and no zones on any of them."""
         if not self._jazz:
             self._sections.sort(key=lambda i: (sc.concert_rank(i), i))
-        self._zones = {i: [] for i in self._sections}
-        for var in self._zone_vars.values():
-            var.set(False)
+        self._zones = {i: set() for i in self._sections}
         self._touched = True
         self._cleared = True
         self._refresh_list(0)
@@ -3245,59 +4389,12 @@ class _ConfigurationDialog(ttk.Toplevel):
                 out["section_zones"] = {}
             else:
                 out["section_order"] = list(self._sections)
-                # One zone is stored as before (a number); several as a list.
-                out["section_zones"] = {i: (zs[0] if len(zs) == 1 else list(zs))
-                                        for i, zs in self._zones.items() if zs}
+                out["section_zones"] = {
+                    i: sc.cells_to_value(self._cells_now(i))
+                    for i in self._sections if self._cells_now(i)}
         self.result = out
         self.destroy()
 
-
-
-class _StudentSetupDialog(ttk.Toplevel):
-    """The rules that belong to individual STUDENTS: who cannot sit together,
-    who needs a particular row or an empty seat beside them, and who plays
-    something other than what the roster says.
-
-    How the chart itself looks -- rows, colors, names, section placement --
-    moved to Configuration.  This window used to hold half of each, which is
-    why neither its name nor "Set Up" told anyone which one to open.
-    """
-
-    def __init__(self, parent, view, roster):
-        super().__init__(master=parent)
-        self._view = view
-        self.title("Set Up")
-        self.grab_set()
-        self.lift()
-
-        hdr = ttk.Frame(self, bootstyle=PRIMARY)
-        hdr.pack(fill=X)
-        ttk.Label(hdr, text="👤  Set Up", font=("Segoe UI", 12, "bold"),
-                  bootstyle=(INVERSE, PRIMARY)).pack(pady=10, padx=16, anchor=W)
-
-        body = ttk.Frame(self)
-        body.pack(fill=BOTH, expand=True, padx=16, pady=10)
-        ttk.Label(body, text="Rules for particular students on this chart.",
-                  font=("Segoe UI", 9),
-                  foreground=muted_fg()).pack(anchor=W, pady=(0, 8))
-
-        ttk.Button(body, text="🚫  Keep-Apart Pairs…", bootstyle=(WARNING, OUTLINE),
-                   command=view._edit_conflicts).pack(fill=X, pady=3)
-        ttk.Button(body, text="♿  Special Accommodations…", bootstyle=(WARNING, OUTLINE),
-                   command=view._edit_pins).pack(fill=X, pady=3)
-        ttk.Button(body, text="🎺  Change a student's instrument…", bootstyle=(SECONDARY, OUTLINE),
-                   command=view._edit_instruments).pack(fill=X, pady=3)
-
-        ttk.Label(body, text="Rows, colors, names and where each section sits "
-                             "are in Configuration.",
-                  font=("Segoe UI", 8), foreground=muted_fg(),
-                  wraplength=360, justify=LEFT).pack(anchor=W, pady=(12, 0))
-
-        ttk.Button(self, text="Close", bootstyle=SUCCESS,
-                   command=self.destroy).pack(side=RIGHT, padx=16, pady=(0, 12))
-        self.resizable(True, True)
-        from ui.theme import fit_window
-        fit_window(self, 420, 300)
 
 
 def _extract_json_object(text):
@@ -3330,48 +4427,74 @@ def _extract_json_object(text):
 
 
 _AI_SYSTEM = (
-    "You help a band/orchestra teacher build a classroom or concert seating "
-    "chart. Convert the teacher's plain-English instructions into a JSON object "
-    "of seating constraints. Use ONLY student names exactly as they appear in "
-    "the roster. Output ONLY valid JSON — no explanation, no markdown."
+    "You are the seating assistant inside a music teacher's seating chart "
+    "program (band, orchestra or choir). The teacher types a request; you "
+    "answer with ONE JSON object that the program carries out on the chart. "
+    "You are shown the whole chart as it stands, so you can place particular "
+    "students in particular chairs, rearrange the room, and answer questions "
+    "about it. Use student names EXACTLY as they appear in the chart. Output "
+    "ONLY the JSON object: no markdown, no text outside it."
 )
 
+_AI_ACTIONS = """Return a JSON object. Always include "reply"; add only the other keys the request needs.
 
-def _ai_user_prompt(roster_lines, sections, instructions):
+"reply": one to three plain sentences to the teacher: what you did, the answer to their question, or what you could not do and why. No em dashes.
+
+MOVING STUDENTS (keeps everyone else exactly where they are)
+"moves": [{"name": "...", "row": 2, "seat": 5}]  put a student in that chair (rows count from the front, seats from stage right, both starting at 1). Whoever was there takes the mover's old chair.
+"swaps": [["A", "B"]]  two students trade chairs.
+"unseat": ["A"]  take a student off the chart into the Not Seated list.
+"arrangement": [["A", "B", null, "reserved"], ["C", ...]]  the WHOLE room, front row first, each row listed from seat 1; null is an empty chair. Use it when most of the room changes (for example seating one class on each side, or ordering every section by last name). List every student who should have a chair; anyone left out goes to Not Seated. The percussion row and rhythm section stay as they are unless you name those students in a row.
+
+CHAIRS AND ROWS
+"row_sizes": [9, 12, 12, 14]  chairs per row, front to back (at most 6 rows). Students keep their seats.
+"add_chairs": [{"row": 3, "count": 2, "end": "right"}]  "left" is the stage right end, "right" the stage left end.
+"optimize": true  fit the number of chairs and rows to the group. REBUILDS the seating.
+
+RULES ABOUT STUDENTS (saved, and checked from then on)
+"keep_apart": [["A", "B"]]      "remove_keep_apart": [["A", "B"]]
+"seat_together": [["A", "B"]]
+"placements": [{"name": "...", "row": "front"|"back"|"edge"|"none", "empty_beside": 0|1|2, "note": ""}]  an accommodation; "edge" is the end of a row; row "none" with 0 and no note removes it.
+"check": true  flag every rule the chart breaks.
+"fix_problems": true  mend them, moving as few students as possible.
+
+WHERE SECTIONS SIT (each of these REBUILDS the seating and discards hand placement; use only when asked to arrange or move whole sections)
+"group_by": "sections"|"small_groups"|"alphabetical"|"alphabetical_first"
+"section_order": ["Flute", "Clarinet", ...]  every section, front to back.
+"section_areas": {"Flute": {"rows": [1, 2], "slices": [1, 2]}, "Tuba": null}  a row is cut into 6 slices across: 1-2 stage right, 3-4 center, 5-6 stage left. Leave "slices" out for the whole row. null removes a section's area.
+"shuffle": "everyone"|"sections"|"within_sections"|"small_groups"
+
+HOW IT IS DRAWN (nobody moves)
+"view": "rows"|"arcs"     "front": "top"|"bottom"
+"colors": "row"|"section"|"none"     "names": "first"|"last_initial"|"last_full"     "show_instrument": true|false
+
+OTHER
+"split_by_class": true  open the tool that makes one chart per class from this combined chart.
+
+If the request is only a question, answer in "reply" and change nothing. If you cannot tell which student is meant, ask in "reply" and change nothing. Prefer "moves" and "swaps" over rebuilding."""
+
+
+def _ai_user_prompt(context, instructions, history=""):
     return (
-        f"Roster (name — instrument):\n{roster_lines}\n\n"
-        f"Instrument sections present: {', '.join(sections)}\n\n"
-        f"Teacher's instructions:\n{instructions}\n\n"
-        "Return a JSON object with any of these optional keys:\n"
-        '- "keep_apart": [[nameA, nameB], ...] students who must not sit next to each other.\n'
-        '- "seat_together": [[nameA, nameB], ...] students who SHOULD sit right next to each other.\n'
-        '- "placements": [{"name": ..., "row": "front"|"back"|"edge"|"none", '
-        '"empty_beside": 0|1|2, "note": ""}]. row places them in that row; '
-        '"edge" = outside end of a row; "empty_beside" reserves empty seats next '
-        "to them (a 1:1 para or a buffer around a distractible student).\n"
-        '- "section_order": [instrument, ...] front-to-back order — for general '
-        "front/back preferences, list every instrument section from front to back.\n"
-        '- "zones": {"Instrument": [row numbers]} — lock a section to SPECIFIC rows '
-        "(rows are numbered 1 = front). Use this when the teacher names exact rows, "
-        'e.g. “flutes in the back row” or “trumpets in the first two rows”.\n'
-        '- "shuffle_neighbors": true — set this if the teacher wants students shuffled/randomized '
-        "within their sections.\n"
-        '- "swaps": [[nameA, nameB], ...] to swap two students already on the chart.\n'
-        "Use the section names exactly as listed above. Include only the keys relevant to "
-        "the instructions."
+        f"{context}\n\n"
+        + (f"EARLIER IN THIS CONVERSATION\n{history}\n\n" if history else "")
+        + f"TEACHER'S REQUEST\n{instructions}\n\n{_AI_ACTIONS}"
     )
 
 
 class _AIDialog(ttk.Toplevel):
-    def __init__(self, parent, base_dir, roster_lines, sections, on_apply):
+    """Ask for a change in plain English; see what the assistant said and
+    what was actually done.  Stays open, so one request can follow another
+    while the chart updates behind it."""
+
+    def __init__(self, parent, base_dir, context_fn, on_apply):
         super().__init__(master=parent)
         self.base_dir = base_dir
-        self.roster_lines = roster_lines
-        self.sections = sections
+        self.context_fn = context_fn
         self.on_apply = on_apply
         self._busy = False
+        self._history = []
         self.title("AI Seating Assistant")
-        self.grab_set()
         self.lift()
 
         hdr = ttk.Frame(self, bootstyle=INFO)
@@ -3379,46 +4502,78 @@ class _AIDialog(ttk.Toplevel):
         ttk.Label(hdr, text="🤖 AI Seating Assistant", font=("Segoe UI", 12, "bold"),
                   bootstyle=(INVERSE, INFO)).pack(pady=10, padx=16, anchor=W)
 
-        body = ttk.Frame(self)
-        body.pack(fill=BOTH, expand=True, padx=16, pady=10)
-        ttk.Label(body, text="Describe any seating concerns or changes in plain English. "
-                             "It works for a new chart or to adjust the current one.",
-                  font=("Segoe UI", 9), wraplength=440, justify=LEFT).pack(anchor=W)
-        ttk.Label(body, text="e.g. “Keep Jaden and Marcus apart, put low brass up front, "
-                             "give Ava an empty seat beside her, Leo needs the front row, "
-                             "swap Ozan and Rani.”",
-                  font=("Segoe UI", 8), foreground=muted_fg(), wraplength=440,
-                  justify=LEFT).pack(anchor=W, pady=(2, 6))
-        self._text = tk.Text(body, height=6, width=54, relief="solid", bd=1, wrap=WORD,
-                             font=("Segoe UI", 10))
-        self._text.pack(fill=BOTH, expand=True)
-        self._text.focus_set()
-
-        self._status = ttk.Label(body, text="", font=("Segoe UI", 8),
-                                 foreground=muted_fg(), wraplength=440, justify=LEFT)
-        self._status.pack(anchor=W, pady=(6, 0))
-
         btn = ttk.Frame(self)
-        btn.pack(fill=X, padx=16, pady=12)
+        btn.pack(side=BOTTOM, fill=X, padx=16, pady=12)
         ttk.Button(btn, text="Close", bootstyle=(SECONDARY, OUTLINE),
                    command=self.destroy).pack(side=RIGHT, padx=4)
-        self._apply_btn = ttk.Button(btn, text="Apply directions", bootstyle=INFO,
+        self._apply_btn = ttk.Button(btn, text="Send", bootstyle=INFO,
                                      command=self._run)
         self._apply_btn.pack(side=RIGHT, padx=4)
+        ttk.Label(btn, text="↩ Undo on the chart takes back a change.",
+                  font=("Segoe UI", 8), foreground=muted_fg()).pack(side=LEFT)
+
+        body = ttk.Frame(self)
+        body.pack(fill=BOTH, expand=True, padx=16, pady=10)
+        ttk.Label(body, text="Say what you want in plain English. It can see "
+                             "the chart, so it can move particular students, "
+                             "rearrange the room, add chairs, set rules, check "
+                             "for problems, or answer a question.",
+                  font=("Segoe UI", 9), wraplength=500, justify=LEFT).pack(anchor=W)
+        ttk.Label(body, text="e.g. “Put the period 1 kids on stage right and "
+                             "period 2 on stage left, keeping sections "
+                             "together.”  “Move Leo to the front row next to "
+                             "Ava.”  “Add two chairs to row 3.”  “Who is "
+                             "sitting near Rafi?”  “Keep Jaden and Marcus "
+                             "apart, then fix any problems.”",
+                  font=("Segoe UI", 8), foreground=muted_fg(), wraplength=500,
+                  justify=LEFT).pack(anchor=W, pady=(2, 6))
+        self._text = tk.Text(body, height=5, width=60, relief="solid", bd=1, wrap=WORD,
+                             font=("Segoe UI", 10))
+        self._text.pack(fill=X)
+        self._text.focus_set()
+        self._text.bind("<Control-Return>", lambda e: (self._run(), "break")[1])
+
+        self._status = ttk.Label(body, text="", font=("Segoe UI", 8),
+                                 foreground=muted_fg(), wraplength=500, justify=LEFT)
+        self._status.pack(anchor=W, pady=(6, 2))
+        # Not a second box to type in: the conversation so far, as plain
+        # text on the window, shown once there is something to show.
+        self._log = tk.Text(body, height=9, width=60, relief="flat", bd=0,
+                            highlightthickness=0, wrap=WORD, cursor="arrow",
+                            font=("Segoe UI", 10), state="disabled",
+                            takefocus=0, background=self.cget("background"))
+        self._log.tag_configure("you", foreground="#555555")
+        self._log.tag_configure("done", foreground="#1b5e20")
+        self._log.tag_configure("none", foreground="#b26a00")
 
         from ui.theme import fit_window
-        fit_window(self, 520, 400)
+        fit_window(self, 560, 520)
+
+    def _say(self, text, tag=None):
+        if not self._log.winfo_manager():
+            self._log.pack(fill=BOTH, expand=True, pady=(4, 0))
+            from ui.theme import fit_window
+            fit_window(self, 560, 520)      # grow to make room for it
+        self._log.config(state="normal")
+        self._log.insert("end", text + "\n", tag or ())
+        self._log.see("end")
+        self._log.config(state="disabled")
 
     def _run(self):
         if self._busy:
             return
         instructions = self._text.get("1.0", "end").strip()
         if not instructions:
-            self._status.config(text="Type some directions first.")
+            self._status.config(text="Type what you would like first.")
             return
         self._busy = True
         self._apply_btn.config(state="disabled")
         self._status.config(text="Thinking…")
+        try:
+            context = self.context_fn()
+        except Exception as e:
+            context = f"(The chart could not be read: {e})"
+        history = "\n".join(self._history[-6:])
 
         import threading
         import llm_client
@@ -3428,24 +4583,28 @@ class _AIDialog(ttk.Toplevel):
             try:
                 raw = llm_client.query(
                     self.base_dir,
-                    _ai_user_prompt(self.roster_lines, self.sections, instructions),
+                    _ai_user_prompt(context, instructions, history),
                     system_prompt=_AI_SYSTEM,
                     on_retry=lambda *a, **k: self.after(0, lambda: self._status.config(
                         text="Rate-limited, retrying…")),
-                    max_tokens=1500)
+                    max_tokens=4000)
                 self._raw = raw
                 result = _extract_json_object(raw)
                 if result is None:
-                    result = {"__error__": "Could not read the response as JSON. "
-                              f"Model said: {(raw or '')[:200]}"}
+                    # Not JSON: most likely a plain answer.  Show it rather
+                    # than calling it an error.
+                    result = {"reply": (raw or "").strip()[:1200]
+                              or "The assistant sent back nothing."}
             except Exception as e:
                 result = {"__error__": str(e)}
-            self.after(0, lambda: self._finish(result))
+            self.after(0, lambda: self._finish(instructions, result))
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _finish(self, result):
+    def _finish(self, instructions, result):
         self._busy = False
+        if not self.winfo_exists():
+            return
         self._apply_btn.config(state="normal")
         if isinstance(result, dict) and result.get("__error__"):
             self._status.config(text=f"Error: {result['__error__']}")
@@ -3455,4 +4614,202 @@ class _AIDialog(ttk.Toplevel):
         except Exception as e:
             self._status.config(text=f"Could not apply: {e}")
             return
-        self._status.config(text=f"Applied: {summary}")
+        reply = str(result.get("reply") or "").strip()
+        self._status.config(text="")
+        self._say("You: " + instructions, "you")
+        if reply:
+            self._say(reply)
+        if summary:
+            self._say("✔ Done: " + summary, "done")
+        elif not reply:
+            self._say("Nothing on the chart was changed.", "none")
+        else:
+            self._say("(Nothing on the chart was changed.)", "none")
+        self._say("")
+        self._history.append("Teacher: " + instructions)
+        self._history.append("You: " + (reply or summary or "(no change)"))
+        self._text.delete("1.0", "end")
+        self.lift()
+
+
+class _ProblemsDialog(ttk.Toplevel):
+    """What Check for Problems found, and the choice of who mends it."""
+
+    def __init__(self, parent, view):
+        super().__init__(master=parent)
+        self._view = view
+        self.keep_flags = False
+        self.title("Check for Problems")
+        self.grab_set()
+        self.lift()
+
+        hdr = ttk.Frame(self, bootstyle=DANGER)
+        hdr.pack(fill=X)
+        ttk.Label(hdr, text="🚩  Check for Problems", font=("Segoe UI", 12, "bold"),
+                  bootstyle=(INVERSE, DANGER)).pack(pady=10, padx=16, anchor=W)
+
+        btn = ttk.Frame(self)
+        btn.pack(side=BOTTOM, fill=X, padx=16, pady=12)
+        self._close_btn = ttk.Button(btn, text="Close", bootstyle=(SECONDARY, OUTLINE),
+                                     command=self.destroy)
+        self._close_btn.pack(side=RIGHT, padx=4)
+        self._fix_btn = ttk.Button(btn, text="Fix Automatically", bootstyle=SUCCESS,
+                                   command=self._fix)
+        self._fix_btn.pack(side=RIGHT, padx=4)
+
+        body = ttk.Frame(self)
+        body.pack(fill=BOTH, expand=True, padx=16, pady=10)
+        self._summary = ttk.Label(body, text="", font=("Segoe UI", 10, "bold"),
+                                  wraplength=480, justify=LEFT)
+        self._summary.pack(anchor=W)
+        self._list = tk.Text(body, height=11, width=62, relief="solid", bd=1,
+                             wrap=WORD, font=("Segoe UI", 9), state="disabled")
+        self._list.pack(fill=BOTH, expand=True, pady=(6, 4))
+        self._list.tag_configure("flag", foreground="#b71c1c")
+        self._list.tag_configure("head", font=("Segoe UI", 9, "bold"))
+        self._list.tag_configure("muted", foreground="#555555")
+        self._hint = ttk.Label(body, text="", font=("Segoe UI", 8),
+                               foreground=muted_fg(), wraplength=480, justify=LEFT)
+        self._hint.pack(anchor=W)
+        self._fill()
+        from ui.theme import fit_window
+        fit_window(self, 540, 420)
+
+    def _fill(self, fixed=None):
+        v = self._view
+        problems = v._problems()
+        n = len(problems)
+        lead = "" if fixed is None else "Fixed %d.  " % fixed
+        if n:
+            self._summary.config(text=lead + "%d problem%s, flagged on the chart."
+                                 % (n, "" if n == 1 else "s"))
+        else:
+            self._summary.config(text=lead + "No problems found.")
+        t = self._list
+        t.config(state="normal")
+        t.delete("1.0", "end")
+        for p in problems:
+            t.insert("end", "🚩  " + p["text"] + "\n", "flag")
+        if v._bank:
+            t.insert("end", "\nNot seated yet\n", "head")
+            t.insert("end", ", ".join(s.get("name") or "?" for s in v._bank) + "\n")
+        notes = v._pin_notes()
+        if notes:
+            t.insert("end", "\nNotes to check by eye\n", "head")
+            for line in notes:
+                t.insert("end", line + "\n", "muted")
+        if not problems and not v._bank and not notes:
+            t.insert("end", "Every keep-apart pair and accommodation on this "
+                            "chart is satisfied.", "muted")
+        t.config(state="disabled")
+        self._fix_btn.config(state=NORMAL if n else DISABLED)
+        if n and fixed is None:
+            self._hint.config(
+                text="Fix Automatically moves as few students as it can, and "
+                     "keeps them in their own section. Or close this and move "
+                     "them yourself: the flags stay on the chart and clear as "
+                     "you go.")
+        elif n:
+            self._hint.config(
+                text="What is left has no fix that keeps students in their own "
+                     "section. Close this and move them by hand; the flags "
+                     "stay on the chart.")
+        else:
+            self._hint.config(text="")
+        self._close_btn.config(text="I'll Fix Them Myself" if n and fixed is None
+                               else "Close")
+
+    def _fix(self):
+        fixed, _left = self._view._fix_problems()
+        self._fill(fixed=fixed)
+
+
+class _SplitDialog(ttk.Toplevel):
+    """Which classes to make a chart for, and what to call each one."""
+
+    def __init__(self, parent, base, choices, taken, orphans=()):
+        super().__init__(master=parent)
+        self.result = None
+        self._base = base.strip().lower()
+        self._taken = taken
+        self.title("Split into Class Charts")
+        self.grab_set()
+        self.lift()
+
+        hdr = ttk.Frame(self, bootstyle=SUCCESS)
+        hdr.pack(fill=X)
+        ttk.Label(hdr, text="✂  Split into Class Charts",
+                  font=("Segoe UI", 12, "bold"),
+                  bootstyle=(INVERSE, SUCCESS)).pack(pady=10, padx=16, anchor=W)
+
+        btn = ttk.Frame(self)
+        btn.pack(side=BOTTOM, fill=X, padx=16, pady=12)
+        ttk.Button(btn, text="Cancel", bootstyle=(SECONDARY, OUTLINE),
+                   command=self.destroy).pack(side=RIGHT, padx=4)
+        ttk.Button(btn, text="Make Charts", bootstyle=SUCCESS,
+                   command=self._ok).pack(side=RIGHT, padx=4)
+
+        body = ttk.Frame(self)
+        body.pack(fill=BOTH, expand=True, padx=16, pady=10)
+        ttk.Label(body, text="Makes a chart for each class from this combined "
+                             "one. Every student keeps their row and their "
+                             "place across it, and the chairs the other class "
+                             "sat in are taken out, so each class rehearses in "
+                             "a smaller copy of the concert seating. Choose "
+                             "fewer rows for a class and its two smallest "
+                             "neighboring rows are folded into one.",
+                  font=("Segoe UI", 9), wraplength=480, justify=LEFT).pack(anchor=W)
+        ttk.Label(body, text="This chart is not changed.",
+                  font=("Segoe UI", 8), foreground=muted_fg()).pack(
+            anchor=W, pady=(2, 8))
+        self._rows = []
+        for tag, label, count, n_rows in choices:
+            line = ttk.Frame(body)
+            line.pack(fill=X, pady=2)
+            on = tk.BooleanVar(value=True)
+            ttk.Checkbutton(line, text="%s  (%d)" % (label, count), variable=on,
+                            bootstyle=INFO, width=18).pack(side=LEFT)
+            rows_var = tk.StringVar(value=str(n_rows))
+            ttk.Combobox(line, textvariable=rows_var, width=3, state="readonly",
+                         values=[str(i) for i in range(n_rows, 0, -1)]).pack(
+                side=RIGHT)
+            ttk.Label(line, text="Rows:").pack(side=RIGHT, padx=(8, 3))
+            name = tk.StringVar(value="%s - %s" % (base, label))
+            ttk.Entry(line, textvariable=name, width=30).pack(
+                side=LEFT, fill=X, expand=True, padx=(6, 0))
+            self._rows.append((tag, on, name, rows_var))
+        if orphans:
+            ttk.Label(body, text="Not in any of these (no matching class "
+                                 "period on their student record, or added "
+                                 "by hand): " + ", ".join(orphans) + ".",
+                      font=("Segoe UI", 8), foreground=muted_fg(),
+                      wraplength=440, justify=LEFT).pack(anchor=W, pady=(8, 0))
+        self._msg = ttk.Label(body, text="", bootstyle=DANGER,
+                              font=("Segoe UI", 9), wraplength=440, justify=LEFT)
+        self._msg.pack(anchor=W, pady=(8, 0))
+        from ui.theme import fit_window
+        fit_window(self, 540, 300)
+
+    def _ok(self):
+        picked = [(tag, name.get().strip(), int(rows_var.get()))
+                  for tag, on, name, rows_var in self._rows if on.get()]
+        if not picked:
+            self._msg.config(text="Check at least one class.")
+            return
+        names = [n.lower() for _t, n, _r in picked]
+        if any(not n for n in names):
+            self._msg.config(text="Every chart needs a name.")
+            return
+        if len(set(names)) != len(names) or self._base in names:
+            self._msg.config(text="Each class chart needs its own name, "
+                                  "different from the combined chart's.")
+            return
+        clash = [n for _t, n, _r in picked if n.lower() in self._taken]
+        if clash and Messagebox.yesno(
+                "Already saved:\n\n%s\n\nReplace %s with the new one?"
+                % ("\n".join("•  " + c for c in clash),
+                   "it" if len(clash) == 1 else "them"),
+                title="Replace Saved Charts?", parent=self) != "Yes":
+            return
+        self.result = picked
+        self.destroy()

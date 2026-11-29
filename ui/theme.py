@@ -360,13 +360,19 @@ class WrapBar(ttk.Frame):
 
     @staticmethod
     def _pad_total(val):
+        """Padding on BOTH sides: ``padx=10`` is ten pixels each side, twenty
+        in all.  Counting it once let a full row run a few pixels past the
+        edge, clipping the last button instead of wrapping it."""
         if isinstance(val, (tuple, list)):
-            return sum(int(v) for v in val)
-        try:
-            parts = str(val).split()
-            return sum(int(float(v)) for v in parts) if parts else 0
-        except (TypeError, ValueError):
-            return 0
+            parts = [int(v) for v in val]
+        else:
+            try:
+                parts = [int(float(v)) for v in str(val).split()]
+            except (TypeError, ValueError):
+                return 0
+        if len(parts) == 1:
+            return 2 * parts[0]
+        return sum(parts)
 
     def _children(self):
         """Pack-managed children in the order they first appeared, with their
@@ -421,7 +427,7 @@ class WrapBar(ttk.Frame):
             o = self._opts[w]
             try:
                 return (w.winfo_reqwidth() + self._pad_total(o.get("padx"))
-                        + 2 * self._pad_total(o.get("ipadx")))
+                        + self._pad_total(o.get("ipadx")))
             except tk.TclError:
                 return 0
 

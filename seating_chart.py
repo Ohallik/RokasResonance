@@ -635,37 +635,39 @@ def jazz_seating(players, parts, rhythm_side="left", high_rows=1,
     return rows, caps, rhythm
 
 
-def _zone_seat_order(width, zones, side):
+def _zone_seat_order(width, cols, side):
     """Every seat of a row in the order a zoned section takes them: the box
     first, along the row from its own edge (so the section keeps its own
     left-to-right order), then the seats past the end of that run, then the
     seats before it.  A section that outgrows its box continues the run
     rather than jumping to the far side of the box."""
-    cols = zone_set_columns(zones, width)
     if side == "right":
-        inside = cols[::-1]
+        inside = list(cols)[::-1]
     else:
         inside = list(cols)
     rest = [c for c in range(width) if c not in cols]
     if not inside:
-        return rest
+        return rest, 0
     end = inside[-1]
     if side == "right":
         rest.sort(key=lambda c: (c > end, abs(c - end)))
     else:
         rest.sort(key=lambda c: (c < end, abs(c - end)))
-    return inside + rest
+    return inside + rest, len(inside)
 
 
-def _free_zone_seat(rows, zrows, side, zones):
+def _free_zone_seat(rows, cells, side):
     """The next empty seat for a zoned section: inside the box in any of the
     zone's rows first, then the nearest seat past the run in those rows."""
     width = max((len(r) for r in rows), default=0)
-    order = _zone_seat_order(width, zones, side)
-    n_in = len(zone_set_columns(zones, width))
-    for cols in (order[:n_in], order[n_in:]):
+    zrows = cells_rows(cells) or list(range(len(rows)))
+    orders = {}
+    for r in zrows:
+        orders[r] = _zone_seat_order(width, cells_columns(cells, width, r), side)
+    for inside in (True, False):
         for r in zrows:
-            for c in cols:
+            order, n_in = orders[r]
+            for c in (order[:n_in] if inside else order[n_in:]):
                 if c < len(rows[r]) and rows[r][c] is None:
                     return r, c
     return None
@@ -680,8 +682,8 @@ def _apply_jazz_zones(rows, caps, parts, zones):
     a chair wider rather than leaving anybody off.  Sections without a zone
     stay exactly where the standard chart put them."""
     n = len(rows)
-    wanted = {lab: zone_list(z) for lab, z in (zones or {}).items()
-              if zone_list(z)}
+    wanted = {lab: zone_cells(z, n) for lab, z in (zones or {}).items()}
+    wanted = {lab: cells for lab, cells in wanted.items() if cells}
     if not n or not wanted:
         return rows, caps
     lifted = {}
@@ -692,11 +694,11 @@ def _apply_jazz_zones(rows, caps, parts, zones):
                 lifted.setdefault(lab, []).append(p)
                 rows[r][c] = None
     for lab in sorted(lifted, key=lambda k: -len(lifted[k])):
-        zrows, side = zone_set_rows_side(wanted[lab], n)
-        if not zrows:
-            zrows = list(range(n))
+        cells = wanted[lab]
+        side = cells_side(cells)
+        zrows = cells_rows(cells) or list(range(n))
         for p in lifted[lab]:
-            seat = _free_zone_seat(rows, zrows, side, wanted[lab])
+            seat = _free_zone_seat(rows, cells, side)
             if seat is None:
                 for row in rows:
                     row.append(None)
@@ -1469,6 +1471,103 @@ def zone_capacity(zone, row_caps):
     return sum(len(zone_columns(zone, row_capacity(row_caps, r))) for r in rows)
 
 
+# ── Zones as boxes on the room itself ────────────────────────────────────
+# Nine zones turned out too coarse once two classes were combined for a
+# concert: five rows of eighteen is a room where "middle, stage right" holds
+# a dozen chairs.  A section's place is now a set of CELLS: a row of the
+# chart, and one of six slices across it.  The picker in Configuration is the
+# room drawn row by row, so nothing needs a number or a legend.
+#
+# Six across, not five, because a pair of slices is exactly one of the old
+# thirds -- every chart saved with nine-zone numbers reads as the same seats
+# it always did (see zone_cells).  Rows are real row numbers: adding a row at
+# the back leaves "row 1, stage right" meaning what it meant.
+ZONE_SLICES = 6
+ZONE_SLICE_LABELS = ("far stage right", "stage right", "center right",
+                     "center left", "stage left", "far stage left")
+_SIDE_SLICES = {"left": (0, 1), "center": (2, 3), "right": (4, 5)}
+
+
+def zone_cells(val, n_rows):
+    """A section's zone as sorted ``[(row, slice), ...]``, both 0-based.
+
+    Takes what any chart may have stored: one of the nine old zone numbers,
+    a list of them, or ``{"cells": [[row, slice], ...]}`` with 1-based rows.
+    A cell in a row the room no longer has moves to the back row rather than
+    seating nobody."""
+    if n_rows <= 0 or val is None or val == "":
+        return []
+    out = set()
+    if isinstance(val, dict):
+        for cell in val.get("cells") or []:
+            try:
+                r, k = int(cell[0]) - 1, int(cell[1])
+            except (TypeError, ValueError, IndexError):
+                continue
+            if r < 0 or not 0 <= k < ZONE_SLICES:
+                continue
+            out.add((min(r, n_rows - 1), k))
+        return sorted(out)
+    for z in zone_list(val):
+        rows, side = zone_rows_side(z, n_rows)
+        for r in rows:
+            for k in _SIDE_SLICES[side]:
+                out.add((r, k))
+    return sorted(out)
+
+
+def cells_to_value(cells):
+    """What is stored on the chart for a set of 0-based (row, slice) cells."""
+    return {"cells": [[r + 1, k] for r, k in sorted(set(cells))]}
+
+
+def cells_rows(cells):
+    return sorted({r for r, _k in cells})
+
+
+def cells_side(cells):
+    """The edge a zoned section fills from: its own wall when every cell is
+    on one half of the room, out from the middle when it only holds the two
+    center slices, audience-left otherwise."""
+    ks = {k for _r, k in cells}
+    if not ks:
+        return "left"
+    if ks <= {2, 3}:
+        return "center"
+    if max(ks) <= 2:
+        return "left"
+    if min(ks) >= 3:
+        return "right"
+    return "left"
+
+
+def slice_columns(k, cap):
+    """The seats of a row ``cap`` wide that slice ``k`` of six covers.
+
+    Two slices together are exactly a third as zone_columns cuts it, so old
+    charts keep their seats.  A row too short to give every slice a seat
+    shares one rather than leaving a slice that seats nobody."""
+    if cap <= 0:
+        return []
+    a = cap // 3
+    mid = a + (cap - 2 * a + 1) // 2
+    edges = [0, a // 2, a, mid, cap - a, cap - a // 2, cap]
+    lo, hi = edges[k], edges[k + 1]
+    if hi <= lo:
+        lo = min(max(lo, 0), cap - 1)
+        hi = lo + 1
+    return list(range(lo, hi))
+
+
+def cells_columns(cells, cap, row):
+    """The seats in ``row`` (``cap`` wide) that a set of cells covers."""
+    cols = set()
+    for r, k in cells:
+        if r == row:
+            cols.update(slice_columns(k, cap))
+    return sorted(cols)
+
+
 def random_zone_assignment(sections, counts, row_caps, rng=None):
     """Put every section in a zone, at random -- what "shuffle section
     placement" means.
@@ -1568,7 +1667,7 @@ def layout_section_blocks(groups, row_caps, target_width=4, zones=None,
                 # two middle seats and the trombones ended up one on each side
                 # of them.  compact_rows centers the row afterwards, so
                 # sequential order here costs nothing.
-                allowed = sorted(only_cols(caps[r]))
+                allowed = sorted(only_cols(caps[r], r))
                 cols = allowed[::-1] if side == "right" else allowed
             for c in cols:
                 if not leftover:
@@ -1606,7 +1705,7 @@ def layout_section_blocks(groups, row_caps, target_width=4, zones=None,
             for r in rows_for:
                 if r < 0 or r >= R:
                     continue
-                room = [c for c in (cols(caps[r]) if cols else range(caps[r]))
+                room = [c for c in (cols(caps[r], r) if cols else range(caps[r]))
                         if grid[r][c] is None]
                 if len(room) >= len(members):
                     whole = r
@@ -2129,3 +2228,255 @@ def _edge_last(members):
     non_edge = [m for m in members if not (m and m.get("pref") == "edge")]
     edge = [m for m in members if m and m.get("pref") == "edge"]
     return non_edge + edge
+
+
+# ── One class out of a combined chart ────────────────────────────────────────
+
+def split_layout(rows, keep_ids, ratio=None, n_rows=None):
+    """The same room with only ``keep_ids`` in it, pulled in to fit them.
+
+    For the weeks before a concert: two class periods are seated as one band,
+    and each period then rehearses on its own.  Every student keeps their row
+    and their place ACROSS it -- a clarinet on the stage-right end of row two
+    is still on the stage-right end of row two -- while the chairs the other
+    class sat in are taken away.
+
+    Each row shrinks in proportion to the class's share of the band (never
+    below the students it has to hold), and the students are set down at the
+    same relative position along it, in the same order.  A row nobody from
+    this class sat in is dropped.
+
+    ``n_rows`` asks for fewer rows than that leaves: a band of five rows may
+    rehearse as a class of four.  The two neighboring rows with the fewest
+    students between them are folded into one, as often as it takes, and the
+    students of both are laid along it by where they sat across the room --
+    so the front stays the front and stage right stays stage right.
+
+    Returns the new rows (grids with None for an empty chair); a reserved
+    seat is re-opened beside whoever needs one.
+    """
+    def kept(x):
+        return bool(x and not x.get("reserved") and x.get("id") in keep_ids)
+
+    def student(x):
+        return bool(x and not x.get("reserved"))
+
+    if ratio is None:
+        everyone = sum(1 for row in rows for x in row if student(x))
+        mine = sum(1 for row in rows for x in row if kept(x))
+        ratio = (mine / everyone) if everyone else 1.0
+    # Each surviving row: its width, and its students with how far across
+    # the room they sat (0 = the stage-right end, 1 = the stage-left end).
+    plan = []
+    for row in rows:
+        width = len(row)
+        members = [((c / (width - 1)) if width > 1 else 0.5, x)
+                   for c, x in enumerate(row) if kept(x)]
+        if members:
+            plan.append([int(round(width * ratio)), members])
+    if n_rows:
+        while len(plan) > max(1, int(n_rows)):
+            i = min(range(len(plan) - 1),
+                    key=lambda j: (len(plan[j][1]) + len(plan[j + 1][1]), -j))
+            front, back = plan[i], plan[i + 1]
+            merged = sorted(front[1] + back[1], key=lambda m: m[0])
+            plan[i:i + 2] = [[max(front[0], back[0]), merged]]
+    out = []
+    for width, members in plan:
+        m = len(members)
+        new_w = max(m, width)
+        slots, prev = [], -1
+        for frac, _x in members:
+            s_ = max(prev + 1, int(round(frac * (new_w - 1))))
+            slots.append(s_)
+            prev = s_
+        for i in range(m - 1, -1, -1):
+            slots[i] = min(slots[i], new_w - 1 - (m - 1 - i))
+        new_row = [None] * new_w
+        for s_, (_f, x) in zip(slots, members):
+            new_row[s_] = x
+        out.append(new_row)
+    for row in out:
+        for x in [x for x in row if x and int(x.get("buffer") or 0) > 0]:
+            c = next(i for i, y in enumerate(row) if y is x)
+            open_seats_beside(row, c, int(x.get("buffer") or 0))
+    return out
+
+
+# ── Checking a hand-made chart ───────────────────────────────────────────────
+
+def seats_behind(centers):
+    """Which chairs are right in front of / behind which.
+
+    ``centers`` is {(row, col): (x, y)} off the drawn chart, so this is true
+    for straight rows and arcs alike: for each chair, the nearest chair in
+    the next row, plus any other about as near (the two diagonals when rows
+    are offset).  Returns {seat: {seats}}, both directions."""
+    by_row = {}
+    for (r, c), xy in centers.items():
+        if isinstance(r, int):
+            by_row.setdefault(r, []).append(((r, c), xy))
+    near = {}
+
+    def link(a_seats, b_seats):
+        for ka, (ax, ay) in a_seats:
+            ds = sorted((((ax - bx) ** 2 + (ay - by) ** 2) ** 0.5, kb)
+                        for kb, (bx, by) in b_seats)
+            if not ds:
+                continue
+            for d, kb in ds:
+                if d > ds[0][0] * 1.25 + 1:
+                    break
+                near.setdefault(ka, set()).add(kb)
+                near.setdefault(kb, set()).add(ka)
+
+    for r in sorted(by_row):
+        if r + 1 in by_row:
+            link(by_row[r], by_row[r + 1])
+            link(by_row[r + 1], by_row[r])
+    return near
+
+
+def _is_student(x):
+    return bool(x and not x.get("reserved"))
+
+
+def empty_beside(row, c):
+    """How many of the two chairs beside column ``c`` nobody sits in."""
+    return sum(1 for i in (c - 1, c + 1)
+               if 0 <= i < len(row) and not _is_student(row[i]))
+
+
+def seating_problems(rows, perc=None, conflicts=None, together=None,
+                     behind=None, min_gap=3):
+    """Everything on the chart that breaks a rule the teacher set.
+
+    Each problem is ``{"kind", "seats", "names", "text"}``.  Kinds: "apart"
+    (a keep-apart pair within two seats in a row), "behind" (a keep-apart
+    pair one in front of the other), "front" / "back" / "edge" (a row
+    accommodation not met), "buffer" (not enough empty chairs beside),
+    "together" (a pair meant to sit side by side who do not).
+    """
+    problems = []
+    pos = {}
+    for r, row in enumerate(rows):
+        for c, x in enumerate(row):
+            if _is_student(x):
+                pos[(x.get("name") or "").lower()] = ((r, c), x)
+    for i, x in enumerate(perc or []):
+        if _is_student(x):
+            pos[(x.get("name") or "").lower()] = (("P", i), x)
+    behind = behind or {}
+
+    for pair in sorted(conflicts or [], key=sorted):
+        ns = sorted(pair)
+        if len(ns) != 2 or ns[0] not in pos or ns[1] not in pos:
+            continue
+        (ka, a), (kb, b) = pos[ns[0]], pos[ns[1]]
+        names = [a.get("name"), b.get("name")]
+        if ka[0] == kb[0] and abs(ka[1] - kb[1]) < min_gap:
+            gap = abs(ka[1] - kb[1]) - 1
+            how = ("side by side" if gap == 0 else
+                   "only %d seat%s apart" % (gap, "" if gap == 1 else "s"))
+            problems.append({"kind": "apart", "seats": [ka, kb], "names": names,
+                             "text": "%s and %s are %s (keep apart)."
+                                     % (names[0], names[1], how)})
+        elif kb in behind.get(ka, ()):
+            front, back = (a, b) if ka[0] < kb[0] else (b, a)
+            problems.append({"kind": "behind", "seats": [ka, kb], "names": names,
+                             "text": "%s sits right behind %s (keep apart)."
+                                     % (back.get("name"), front.get("name"))})
+
+    last = len(rows) - 1
+    for r, row in enumerate(rows):
+        occupied = [c for c, x in enumerate(row) if _is_student(x)]
+        for c, x in enumerate(row):
+            if not _is_student(x):
+                continue
+            pref = x.get("pref")
+            name = x.get("name")
+            if pref == "front" and r != 0:
+                problems.append({"kind": "front", "seats": [(r, c)], "names": [name],
+                                 "text": "%s needs the front row and is in row %d."
+                                         % (name, r + 1)})
+            elif pref == "back" and r != last:
+                problems.append({"kind": "back", "seats": [(r, c)], "names": [name],
+                                 "text": "%s needs the back row and is in row %d."
+                                         % (name, r + 1)})
+            elif pref == "edge" and c not in (occupied[0], occupied[-1]):
+                problems.append({"kind": "edge", "seats": [(r, c)], "names": [name],
+                                 "text": "%s needs the end of a row and has "
+                                         "students on both sides." % name})
+            want = int(x.get("buffer") or 0)
+            if want and empty_beside(row, c) < min(want, 2):
+                problems.append({"kind": "buffer", "seats": [(r, c)], "names": [name],
+                                 "text": "%s needs %d empty seat%s beside them."
+                                         % (name, want, "" if want == 1 else "s")})
+
+    for pair in together or []:
+        if not isinstance(pair, (list, tuple)) or len(pair) < 2:
+            continue
+        a = pos.get(str(pair[0]).lower())
+        b = pos.get(str(pair[1]).lower())
+        if not a or not b:
+            continue
+        (ka, xa), (kb, xb) = a, b
+        if not (ka[0] == kb[0] and abs(ka[1] - kb[1]) == 1):
+            problems.append({"kind": "together", "seats": [ka, kb],
+                             "names": [xa.get("name"), xb.get("name")],
+                             "text": "%s and %s are meant to sit together."
+                                     % (xa.get("name"), xb.get("name"))})
+    return problems
+
+
+def separate_by_swaps(rows, conflicts, behind=None, max_passes=6):
+    """Pull keep-apart pairs apart with as little disturbance as possible.
+
+    One of the pair trades seats with somebody in their OWN section, so the
+    sections stay where the teacher put them; of the trades that help, the
+    shortest move wins.  Students with an accommodation are never the ones
+    moved.  Returns the number of pairs still too close."""
+    def close():
+        return [p for p in seating_problems(rows, None, conflicts, behind=behind)
+                if p["kind"] in ("apart", "behind")]
+
+    def movable(x):
+        return bool(_is_student(x) and not x.get("pref")
+                    and not int(x.get("buffer") or 0))
+
+    for _ in range(max_passes):
+        bad = close()
+        if not bad:
+            return 0
+        progressed = False
+        for p in bad:
+            now = len(close())
+            best = None
+            for (mr, mc) in p["seats"]:
+                if not isinstance(mr, int):
+                    continue
+                mover = rows[mr][mc]
+                if not movable(mover):
+                    continue
+                inst = mover.get("instrument") or ""
+                for r2, row2 in enumerate(rows):
+                    for c2, occ in enumerate(row2):
+                        if (r2, c2) == (mr, mc) or not movable(occ):
+                            continue
+                        if (occ.get("instrument") or "") != inst:
+                            continue
+                        rows[mr][mc], rows[r2][c2] = rows[r2][c2], rows[mr][mc]
+                        after = len(close())
+                        rows[mr][mc], rows[r2][c2] = rows[r2][c2], rows[mr][mc]
+                        if after < now:
+                            dist = abs(r2 - mr) * 3 + abs(c2 - mc)
+                            cand = (after, dist, mr, mc, r2, c2)
+                            if best is None or cand < best:
+                                best = cand
+            if best:
+                _a, _d, mr, mc, r2, c2 = best
+                rows[mr][mc], rows[r2][c2] = rows[r2][c2], rows[mr][mc]
+                progressed = True
+        if not progressed:
+            break
+    return len(close())
