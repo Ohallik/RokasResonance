@@ -1048,10 +1048,21 @@
 <section id="seating">
   <h2>Seating charts</h2>
 
+  <p>Everything is on the ribbon across the top, in groups with a divider
+  between them: the chart (name, New, Save, Load, Undo), the class (who is on
+  the chart), arranging (how students are grouped, Shuffle, Optimize), the
+  room (rows or arcs, which end is the front, Configuration), the students
+  (keep-apart pairs, accommodations, instruments, Check for Problems), the AI
+  assistant, and the picture (Copy, Save). On a narrow window the groups wrap
+  onto a second line. The chart has the rest of the window, with the Not
+  Seated list down the right side.</p>
+
   <ol class="steps">
-    <li>Choose the class period, or combine ensembles for a concert.</li>
-    <li>Set how many seats are in each row and how you want students sorted.</li>
-    <li><span class="btn-ref">Save</span> the chart so it comes back next time.
+    <li>Click <span class="btn-ref">👥 Choose Class(es)…</span> and pick the class period,
+    or check several to combine them for a concert.</li>
+    <li>Pick how students are grouped in the drop-down box, and set the rows under
+    <span class="btn-ref">⚙ Configuration…</span>.</li>
+    <li><span class="btn-ref">💾 Save Chart</span> (the green button) so it comes back next time.
     If you close Teacher Tools (or Roka) with changes you haven't saved, it
     asks whether to save the chart first. A chart you just saved, or only
     opened, closes without asking.</li>
@@ -1059,21 +1070,29 @@
 
   <p>Rows are color coded to match velcro carpet markers.
   <span class="btn-ref">📋 Copy Image</span> and
-  <span class="btn-ref">💾 Save Image…</span> get the chart out for printing or
+  <span class="btn-ref">🖼 Save Image…</span> get the chart out for printing or
   for a substitute.</p>
 
   <p><b>Seeing a big group.</b> The chart opens sized to show everyone at once.
-  Use <span class="btn-ref">+</span> and <span class="btn-ref">−</span> above
+  Use <span class="btn-ref">+</span> and <span class="btn-ref">−</span> under
   the chart (or hold Ctrl and turn the mouse wheel) to zoom in on a section, and
   <span class="btn-ref">Fit to Screen</span> to get the whole group back. Zoom
   only changes the screen: Copy Image and Save Image always give you the
   full-size chart.</p>
 
-  <p><b>Undo.</b> <span class="btn-ref">↩ Undo</span> above the chart takes back
-  your last change: a swap, a shuffle, Optimize, a re-sort, New, Load, or a change
-  in Configuration or Set Up. Keep clicking to go further back. It works whether or
+  <p><b>Undo.</b> <span class="btn-ref">↩ Undo</span> on the ribbon takes back
+  your last change: a swap, a move to or from Not Seated, an added chair, a
+  shuffle, Optimize, a re-sort, New, Load, or a change in Configuration or with the
+  student buttons. Keep clicking to go further back. It works whether or
   not you have saved, and undoing does not save anything until you click
   <span class="btn-ref">Save</span>.</p>
+
+  <p><b>Quick changes to the room.</b>
+  <span class="btn-ref">⇄ Rows / Arcs</span> switches between straight rows and
+  concert arcs, and <span class="btn-ref">⇅ Flip Front</span> turns the room
+  around so the front is at the top or the bottom. Nobody changes seats. The
+  small green <b>+</b> at each end of every row adds one chair to that end of
+  that row. Right-click an empty chair to remove it or to mark it reserved.</p>
 
   <p><b>Your arrangement is kept.</b> Once students are where you want them,
   changing how the chart is drawn — flipping which end is the front, switching
@@ -1082,8 +1101,8 @@
   the row, ready for you to click a student and then the empty seat, and a
   student whose seat disappears is re-seated rather than dropped. A student
   who joins the class after the chart was made drops into an empty seat, with
-  a note naming them — swap them where you want with two clicks. Changes in
-  <span class="btn-ref">👤 Set Up…</span> touch only the students involved: a new
+  a note naming them — swap them where you want with two clicks. Changes made
+  with the student buttons touch only the students involved: a new
   keep-apart pair moves one of the two within their section (a note tells you if
   that can't be done), and a changed instrument keeps its seat, except that moving
   on or off percussion also moves the student to or from the percussion row. An
@@ -1092,25 +1111,108 @@
   re-sorting, the shuffles, Optimize, and moving sections around rebuild the
   seating.</p>
 
-  <h3>The two set up buttons</h3>
-  <p>Two, split by what they are about: the chart, and the students in it.</p>
+  <h3>Not Seated: building a chart by hand</h3>
+  <p>The list down the right side is everyone in the group who is not in a
+  chair. It is where you pull names from, and where you can see at a glance who
+  still needs a seat.</p>
   <ul>
-    <li><span class="btn-ref">⚙ Configuration…</span> is the chart itself —
+    <li>Drag a name from the list onto a chair. If someone is already sitting
+      there, they go back to the list, so nobody is lost somewhere else on the
+      chart. (Or click the name, then click the chair.)</li>
+    <li>Drag a student from the chart onto the list to take them off the chart.
+      Right-clicking their seat offers the same thing.</li>
+    <li>Drag a student onto another seat to swap the two. Clicking one seat and
+      then another still works too.</li>
+    <li><span class="btn-ref">Empty all chairs</span> keeps the room (rows and
+      chairs) and moves every student to the list, for a chart built from
+      scratch. The percussion row is left alone.</li>
+    <li><span class="btn-ref">Seat the rest</span> seats whoever is still
+      waiting, beside their own section where there is a free chair.</li>
+  </ul>
+  <p>The list is saved with the chart. Students who do not fit when a chart is
+  first made wait there too, instead of being left off.</p>
+
+  <h3>Check for Problems</h3>
+  <p>After moving students by hand, click
+  <span class="btn-ref">🚩 Check for Problems</span> on the ribbon. It
+  looks for every keep-apart pair and accommodation that the chart now
+  breaks:</p>
+  <ul>
+    <li>a keep-apart pair within two seats of each other in a row, or one right
+      behind the other;</li>
+    <li>a student who needs the front row, the back row or the end of a row and
+      is not there;</li>
+    <li>a student who needs an empty seat beside them and does not have it.</li>
+  </ul>
+  <p>Each one is listed and the students get a red flag on the chart. Point at
+  a flag (or right-click the seat) to see why. Then choose:
+  <span class="btn-ref">Fix Automatically</span> moves as few students as it
+  can and keeps everyone in their own section, or
+  <span class="btn-ref">I'll Fix Them Myself</span> closes the list and leaves
+  the flags on the chart, where they clear one by one as you move students.
+  <span class="btn-ref">Hide Flags</span>, under the chart, puts them away. The flags are only on
+  screen; they are never in a copied or saved image. Accommodations that have
+  a note are listed for you to check by eye, and so is anyone not seated.</p>
+
+  <h3>Split a combined chart into class charts</h3>
+  <p>When a chart holds more than one class (two periods of the same band, or
+  two ensembles combined for a concert),
+  <span class="btn-ref">✂ Split by Class…</span> appears on the ribbon beside
+  Shuffle. It makes one saved chart per class from the combined one. Every
+  student keeps their row and their place across it, and the chairs the other
+  class sat in are taken out, so each class rehearses in a smaller copy of the
+  concert seating and gets used to sitting in the right part of the room.</p>
+  <p>Each class also has a Rows box. Leave it alone to keep the rows of the
+  combined chart, or pick a smaller number (five rows for the concert, four
+  for the class): the two neighboring rows with the fewest students are
+  folded into one, with everyone still on their own side of the room.</p>
+  <p>You pick which classes and what to call each chart. The combined chart is
+  not changed; open a class chart with <span class="btn-ref">Load</span>. Make
+  the combined chart the way you want it first, then split. If you change the
+  combined chart later, split again and let it replace the class charts.</p>
+  <p>Which class a student belongs to comes from the class period on their
+  student record. Anyone without a matching period is named in the window and
+  left out of the class charts.</p>
+
+  <h3>AI Assist</h3>
+  <p><span class="btn-ref">🤖 AI Assist…</span> takes a request in plain English
+  and carries it out. It is shown the whole chart (who is in which seat, which
+  class each student is in, your keep-apart pairs and accommodations), so it
+  can do specific things:</p>
+  <ul>
+    <li>move or swap particular students: "Move Leo to the front row next to
+      Ava";</li>
+    <li>rearrange the room: "Put period 1 on stage right and period 2 on stage
+      left, keeping sections together";</li>
+    <li>change chairs: "Add two chairs to row 3", "Make the rows 8, 10, 12";</li>
+    <li>set rules: "Keep Jaden and Marcus apart", "Ava needs an empty seat
+      beside her";</li>
+    <li>check and fix: "Fix any problems";</li>
+    <li>move sections: "Put the flutes in row 1 on stage left";</li>
+    <li>change the drawing: arcs or rows, colors, how names are shown;</li>
+    <li>answer a question: "Who is sitting near Rafi?"</li>
+  </ul>
+  <p>The window stays open and shows what the assistant said and what was
+  actually changed, so you can ask for the next thing.
+  <span class="btn-ref">↩ Undo</span> takes a change back. If
+  it leaves a student out of a rearrangement, that student is not lost: they
+  wait under Not Seated.</p>
+
+  <h3>The chart and the students</h3>
+  <ul>
+    <li><span class="btn-ref">⚙ Configuration…</span> is the chart itself:
       rows or arcs, which end of the picture is the front, how many seats are
       in each row, the color coding, how names are shown, and where each
-      section sits (drag a section up to move it forward, lock one to
-      particular rows, or pin it to the left or right as the audience sees
-      it).</li>
-    <li><span class="btn-ref">👤 Set Up…</span> is the students —
-      <span class="btn-ref">🚫 Keep-Apart Pairs…</span> for two who should not
-      sit together, <span class="btn-ref">♿ Special Accommodations…</span> for
+      section sits (see "Where each section sits" below).</li>
+    <li>The student buttons are about the students:
+      <span class="btn-ref">🚫 Keep Apart…</span> for two who should not
+      sit together, <span class="btn-ref">♿ Accommodations…</span> for
       a student who needs the front row, the end of a row, or an empty seat
-      beside them, and
-      <span class="btn-ref">🎺 Change a student's instrument…</span> to fix a
+      beside them, and <span class="btn-ref">🎺 Instruments…</span> to fix a
       wrong instrument without leaving the chart.</li>
     <li><span class="btn-ref">🔀 Shuffle…</span> offers four, described below.
       All of them obey keep-apart pairs and accommodations.</li>
-    <li><span class="btn-ref">🎷 Jazz Band Setup…</span> seats a big band by
+    <li><span class="btn-ref">🎷 Jazz Setup…</span> seats a big band by
       PART. Band classes only — a jazz choir is a different shape and is not
       covered by it yet.</li>
   </ul>
@@ -1137,7 +1239,7 @@
   disturbing where each section landed.</p>
 
   <h3>Optimize</h3>
-  <p><span class="btn-ref">✨ Optimize Seats</span> on the main panel fits
+  <p><span class="btn-ref">✨ Optimize</span> on the ribbon fits
   the ROOM to the group in one click: it adds chairs (and rows) when people do
   not fit — combining two bands for one concert doubles the room overnight —
   and takes away chairs nobody is sitting in. The shape of the room is kept, so
@@ -1156,7 +1258,7 @@
   and a new wind player in their section's row.</p>
 
   <h3>Jazz band</h3>
-  <p><span class="btn-ref">🎷 Jazz Band Setup…</span> seats a big band the way
+  <p><span class="btn-ref">🎷 Jazz Setup…</span> seats a big band the way
   a jazz chart is drawn — by the PART each player is covering, not by what
   they carry. The front row reads T1 A2 A1 T2 B, the trombones behind them
   read 2 1 3 4, the trumpets behind those the same, and part 1 of each row
@@ -1184,13 +1286,14 @@
   the rows at all: a piano is an instrument off to the side, so the rhythm
   players stand as their own labeled column, an icon and a name each, on
   whichever side you pick in Jazz Band Setup.</p>
-  <p>Zones work on a jazz chart too. Under
+  <p>Placing sections works on a jazz chart too. Under
   <span class="btn-ref">⚙ Configuration…</span> the sections are Saxes,
   Trombones, Trumpets and every instrument listed as itself. Give the
-  trumpets zone 8 and they sit together in the middle of the back; give the
-  flutes zones 3 and 6 and they stay on stage left. A section with no zone
-  keeps its standard big-band row. <span class="btn-ref">↺ Standard jazz
-  seating</span> drops the zones again.</p>
+  trumpets the two center boxes of the back row and they sit together in the
+  middle of the back; give the flutes the stage left boxes of two rows and they
+  stay on stage left. A section with no boxes keeps its standard big-band row.
+  <span class="btn-ref">↺ Standard jazz seating</span> clears the boxes
+  again.</p>
 
   <h3>Symphony orchestra</h3>
   <p>A strings class with winds, brass or percussion in it is laid out as a
@@ -1201,24 +1304,26 @@
   everyone. A strings-only class keeps the plain string layout and gets no
   percussion row. Either way the zones are yours to change afterwards.</p>
 
-  <h3>The nine zones</h3>
-  <p>Under <span class="btn-ref">⚙ Configuration…</span>, Concert seating gives
-  every section a zone. Click a section in the list, then click the zone
-  boxes in the little drawing of the room. The room splits into three depths
-  and three sides, the way a concert chart is drawn in rings:</p>
-  <ul>
-    <li><strong>1, 2, 3</strong> — front: stage right, center, stage left.</li>
-    <li><strong>4, 5, 6</strong> — middle: stage right, center, stage left.</li>
-    <li><strong>7, 8, 9</strong> — back: stage right, center, stage left.</li>
-  </ul>
-  <p>A section can have more than one zone, and together they make one
-  bigger box. Zones 1 and 4 for the flutes is the front and middle of stage
-  right, filled from the wall inward, so the flutes stay on that side and on
-  the edge instead of bleeding into the center. Zones 2 and 5 keep a section
-  down the middle. Click a box again to take it off.</p>
-  <p><span class="btn-ref">↺ Standard concert seating</span>, under the zone
-  list, puts every section back in normal concert order front to back and drops
-  all the zones — that is the way back to an ordinary chart.</p>
+  <h3>Where each section sits</h3>
+  <p>Under <span class="btn-ref">⚙ Configuration…</span>, Concert seating shows
+  a drawing of the room: one band for each row of the chart, front at the top,
+  cut into six boxes from stage right to stage left. To place a section:</p>
+  <ol class="steps">
+    <li>Click the section in the list.</li>
+    <li>Click the boxes of the room it should sit in, or drag across several.
+      Its boxes turn blue. Click a blue box again to take it off.</li>
+  </ol>
+  <p>A section can have as many boxes as you like, in one row or several, and
+  they do not have to make a rectangle. The two stage right boxes of rows 1 and
+  2 keep the flutes on that side and out of the middle; the two center boxes of
+  one row put a section in the middle of that row. Boxes another section is
+  using are tinted and show its initials, so you can see the whole plan while
+  you work. The list says in words where each section is going.
+  <span class="btn-ref">Clear boxes</span> removes the selected section's
+  boxes.</p>
+  <p><span class="btn-ref">↺ Standard concert seating</span>, under the
+  list, puts every section back in normal concert order front to back and
+  clears every box. That is the way back to an ordinary chart.</p>
 
   <p>Empty chairs are closed up automatically, so a section that does not fill
   its zone does not leave a hole in the middle of the band; the spare chairs go
@@ -1228,16 +1333,16 @@
   <span class="btn-ref">No empty chairs inside the ensemble</span> in
   Configuration if you want the gaps left alone.</p>
 
-  <p>With four rows the front is rows 1–2, the middle row 3 and the back row 4;
-  with six rows it is two each. Each zone is about a third of the row wide, so
-  sections sit beside each other instead of one filling the row. A section too
-  big for its zone spills outward from it rather than being left standing, and a
-  section is kept together in one row wherever the zone allows. Leave a section
-  blank to let it flow into whatever is free.</p>
+  <p>Two boxes side by side are about a third of the row, so sections sit
+  beside each other instead of one filling the row. A section too big for its
+  boxes spills outward from them rather than being left standing, and a section
+  is kept together in one row wherever its boxes allow. Leave a section with no
+  boxes to let it flow into whatever is free. If you later take a row away, a
+  section placed in it moves to the new back row.</p>
   <p>An orchestra starts out laid out the standard way: first violins front on
   stage right, seconds behind them, violas the middle wedge, cellos stage left,
-  basses in the back corner. Charts saved before there were nine zones keep the
-  placement they were saved with.</p>
+  basses in the back corner. Charts saved with the older numbered zones keep the
+  placement they were saved with, shown as boxes.</p>
   <p>Stage right is the left of the picture when the front of the room is at the
   top. Setting the front of the room to the bottom rotates the whole chart 180°,
   seat numbers and all, so everybody keeps the same real seat — it is the same
@@ -1403,8 +1508,13 @@
       Fine to leave empty early on and fill in later.</li>
     <li><span class="btn-ref">📄 Details Page</span>: the family handout with
       attire, arrival time, required rehearsals and the itinerary.</li>
-    <li><span class="btn-ref">📖 Program (.pub)</span>: builds a real Publisher
-      document you can edit, not a locked PDF.</li>
+    <li><span class="btn-ref">📖 Program…</span>: builds a real Word document
+      you can edit, not a locked PDF. Pick full page or folded booklet. The
+      booklet is set up as a Word "Book fold": print on both sides, flipping
+      on the short edge, and fold the stack in half. Microsoft is retiring
+      Publisher, so Word is the default now; choose Publisher under "Make it
+      in" if you would rather keep using it while it is still installed. Your
+      choice is remembered.</li>
     <li><span class="btn-ref">✉ Reminders</span>: emails to families at two
       weeks, one week and two days out. <span class="btn-ref">✉ Open in
       Outlook</span> sends them straight from Roka, families in BCC. See
@@ -1419,6 +1529,36 @@
     <li><span class="btn-ref">📋 Use as Template for a New Concert…</span> copies
       last year's concert as the starting point for this year's.</li>
   </ul>
+
+  <h3>Concerts that have already happened</h3>
+  <p>The <b>Performances</b> tab opens on everything coming up, with a
+  <b>Completed this year</b> list underneath: this year's finished concerts
+  and field trips, newest first. Click one to open it. The Concerts page has
+  its own <b>Completed Concerts</b> list, which also reaches back to earlier
+  years.</p>
+  <p>A finished concert can still be edited: open it and click
+  <span class="btn-ref">✏ Edit…</span>. That is the place to write down what
+  you would change (an arrival time that was too late, a set-up that took
+  longer) while you remember it, so next year's copy starts from the corrected
+  version. Because it is the record of what happened, Roka asks "Save these
+  changes?" before saving a concert that is already past.</p>
+
+  <h3>Reminder emails save themselves</h3>
+  <p>The box you write a reminder in has no Save button because it does not
+  need one. Whatever you change is saved a moment after you stop typing, and
+  again when you close the window, whether or not you pressed any button. The
+  same is true of the staff and custodian email and its To list, and of the
+  field trip emails.</p>
+  <p>Formatting is kept too. Select some text and click
+  <span class="btn-ref">B</span>, <span class="btn-ref">I</span>,
+  <span class="btn-ref">U</span>, a color, or
+  <span class="btn-ref">Highlight</span> (Ctrl+B, Ctrl+I and Ctrl+U work as
+  well). <span class="btn-ref">Clear formatting</span> takes it off again. The
+  formatting is saved with the wording, goes to Outlook when you click
+  <span class="btn-ref">✉ Open in Outlook</span>, comes along when you use the
+  Copy buttons and paste into Outlook or Word, and is still there the next
+  time you open the template. <span class="btn-ref">↺ Reset to Auto</span>
+  goes back to the wording Roka writes for you.</p>
 
   <p>Concerts start folded when you open the tab, so a season fits on one
   screen. Use the arrow to the left of a concert's date to open the one you

@@ -2770,9 +2770,11 @@ class _RemindersDialog(ttk.Toplevel):
         subj_var = tk.StringVar(value=subject)
         ttk.Entry(srow, textvariable=subj_var).pack(side=LEFT, fill=X,
                                                     expand=True, padx=(8, 0))
-        box = tk.Text(win, font=("Calibri", 11), width=74, height=18,
-                      relief="solid", bd=1, wrap=WORD)
-        box.insert("1.0", body)
+        # Saves itself as it is typed, formatting and all.
+        from ui.email_editor import RichEmailBox, copy_formatted
+        box = RichEmailBox(
+            win, stored=body, width=74, height=18,
+            on_save=lambda stored: self._persist_email(audience, stored))
         box.pack(fill=BOTH, expand=True, padx=16, pady=6)
 
         status = ttk.Label(win, text="", font=("Segoe UI", 9),
@@ -2781,25 +2783,26 @@ class _RemindersDialog(ttk.Toplevel):
 
         def flash(msg):
             status.config(text=msg)
-            win.after(2000, lambda: status.config(text=""))
+            win.after(2000, lambda: status.winfo_exists()
+                      and status.config(text=""))
 
         def copy_all():
-            text = box.get("1.0", "end").strip()
-            self._persist_email(audience, text)
-            _copy(win, f"Subject: {subj_var.get().strip()}\n\n{text}")
-            flash("✓ Subject + body copied (and saved with this trip).")
+            box.save_now()
+            subj = subj_var.get().strip()
+            html = box.html()
+            copy_formatted(win, f"Subject: {subj}\n\n{box.plain()}",
+                           f"<p>Subject: {subj}</p>{html}" if html else "")
+            flash("✓ Subject + body copied.")
 
         def copy_body():
-            text = box.get("1.0", "end").strip()
-            self._persist_email(audience, text)
-            _copy(win, text)
-            flash("✓ Body copied (and saved with this trip).")
+            box.save_now()
+            copy_formatted(win, box.plain(), box.html())
+            flash("✓ Body copied.")
 
         def reset_auto():
             self._persist_email(audience, "")
             _, fresh = self._email_for(audience, label)
-            box.delete("1.0", "end")
-            box.insert("1.0", fresh)
+            box.load(fresh)
             flash("↺ Back to the auto-generated email.")
 
         b = ttk.Frame(win)
@@ -2823,11 +2826,12 @@ class _RemindersDialog(ttk.Toplevel):
         bcc = {"families": self._family_addrs,
                "chaperones": self._chap_addrs}.get(audience, [])
         add_send_button(b, win, self.base_dir,
-                        subj_var.get, lambda: box.get("1.0", "end"),
+                        subj_var.get, box.plain,
                         lambda: bcc,
-                        on_before_send=lambda s, t: self._persist_email(audience, t),
+                        on_before_send=lambda s, t: box.save_now(),
                         flash=flash,
-                        saved_note="Saved with this trip.")
+                        saved_note="Saved with this trip.",
+                        get_html=box.html)
         ttk.Button(b, text="↺ Reset to Auto", bootstyle=(SECONDARY, OUTLINE),
                    command=reset_auto).pack(side=LEFT, padx=4)
         fit_window(win, 700, 580)

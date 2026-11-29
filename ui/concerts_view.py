@@ -30,14 +30,14 @@ def _copy(widget, text):
     widget.clipboard_append(text)
 
 
-def _default_filename(concert, suffix=""):
-    """'2026-06-03 June Concert.pub' — date first so files sort by concert."""
+def _default_filename(concert, suffix="", ext=".pub"):
+    """'2026-06-03 June Concert.docx' — date first so files sort by concert."""
     date = (concert.get("concert_date") or "").strip()
     title = (concert.get("title") or "Concert").strip()
     base = f"{date} {title}".strip() + (f" {suffix}" if suffix else "")
     for ch in '\\/:*?"<>|':
         base = base.replace(ch, "-")
-    return base + ".pub"
+    return base + ext
 
 
 class ConcertsView(ttk.Frame):
@@ -73,7 +73,7 @@ class ConcertsView(ttk.Frame):
         self._cards = self._scroll_area(up_frame)
 
         # ── Past concerts: compact read-only list, its own scroll ──
-        done_frame = tk.LabelFrame(self, text=" Past Concerts (read-only) ",
+        done_frame = tk.LabelFrame(self, text=" Completed Concerts ",
                                    font=("Segoe UI", fs(10), "bold"),
                                    padx=4, pady=2, height=170)
         done_frame.pack(fill=X, padx=12, pady=(4, 8))
@@ -290,7 +290,7 @@ class ConcertsView(ttk.Frame):
         def done_row(label, opener):
             row = ttk.Frame(self._done_rows)
             row.pack(fill=X, padx=4, pady=1)
-            ttk.Button(row, text=label, bootstyle=(SECONDARY, OUTLINE, LINK),
+            ttk.Button(row, text=label, bootstyle=(PRIMARY, LINK),
                        command=opener).pack(side=LEFT)
 
         year = self._year()
@@ -568,7 +568,7 @@ class ConcertsView(ttk.Frame):
                    command=lambda cc=c: self._honors(cc)).pack(side=LEFT, padx=4)
         ttk.Button(btns, text="📄 Details Page", bootstyle=(INFO, OUTLINE),
                    command=lambda cc=c: self._details(cc)).pack(side=LEFT, padx=4)
-        ttk.Button(btns, text="📖 Program (.pub)", bootstyle=(SUCCESS, OUTLINE),
+        ttk.Button(btns, text="📖 Program…", bootstyle=(SUCCESS, OUTLINE),
                    command=lambda cc=c: self._program(cc)).pack(side=LEFT, padx=4)
         ttk.Button(btns, text="✉ Reminders", bootstyle=(WARNING, OUTLINE),
                    command=lambda cc=c: self._reminders(cc)).pack(side=LEFT, padx=4)
@@ -622,15 +622,28 @@ class ConcertsView(ttk.Frame):
             self.refresh()
             self._maybe_link_trip(dict(self.db.get_concert(cid) or {}))
 
-    def _edit_concert(self, c):
+    def _edit_concert(self, c, db=None):
+        """Edit a concert.  ``db`` is the year it lives in when that is not
+        the year on screen (a concert from an earlier school year, opened
+        from the completed list)."""
+        db = db or self.db
+        try:
+            fresh = db.get_concert(c["id"])
+            if fresh:
+                c = dict(fresh)
+        except Exception:
+            pass
+        was_past = _is_past(c.get("concert_date"))
         dlg = _ConcertDialog(self, seed=dict(c),
                              program_type=self._program_type(), editing=True,
-                             main_db=self.main_db, student_year=self._student_year())
+                             main_db=self.main_db, student_year=self._student_year(),
+                             confirm_past=was_past)
         self.wait_window(dlg)
         if dlg.result:
-            self.db.update_concert(c["id"], dlg.result)
+            db.update_concert(c["id"], dlg.result)
             self.refresh()
-            self._maybe_link_trip(dict(self.db.get_concert(c["id"]) or {}))
+            if db is self.db:
+                self._maybe_link_trip(dict(self.db.get_concert(c["id"]) or {}))
 
     def _delete_concert(self, c):
         if Messagebox.yesno(f"Delete “{c['title']}” and its repertoire list?\n"
@@ -709,7 +722,7 @@ class ConcertsView(ttk.Frame):
         if opts["acknowledgements"].strip():
             self.db.set_program_setting("acknowledgements",
                                         opts["acknowledgements"])
-        concert.update(opts)
+        concert.update({k: v for k, v in opts.items() if k != "app"})
 
         pieces = {}
         for e in ordered:
@@ -722,29 +735,49 @@ class ConcertsView(ttk.Frame):
             if sections:
                 personnel[e] = sections
 
-        path = filedialog.asksaveasfilename(
-            parent=self.winfo_toplevel(), defaultextension=".pub",
-            initialfile=_default_filename(concert),
-            filetypes=[("Publisher files", "*.pub")])
-        if not path:
-            return
-
         folded = opts["layout"] == "folded"
         fmt = "folded booklet, 5.5×8.5\" pages" if folded else "full page 8.5×11\""
+        if opts.get("app") == "publisher":
+            path = filedialog.asksaveasfilename(
+                parent=self.winfo_toplevel(), defaultextension=".pub",
+                initialfile=_default_filename(concert),
+                filetypes=[("Publisher files", "*.pub")])
+            if not path:
+                return
+            note = f"Format: {fmt}"
+            if folded:
+                note += ("\nOpening from here pre-selects “Booklet, side-fold” "
+                         "printing. If you open the file later on its own, pick "
+                         "“Booklet, side-fold” in the Print settings.")
+            from concert_program_pub import PRINT_BOOKLET_SIDE_FOLD
+            self._run_publisher(
+                f"Building the {fmt} program in Microsoft Publisher…",
+                lambda: __import__("concert_program_pub").build_program_pub(
+                    path, concert, pieces, personnel,
+                    school_name=school, director=director,
+                    layout=opts["layout"]),
+                path, done_note=note,
+                open_style=PRINT_BOOKLET_SIDE_FOLD if folded else None)
+            return
+
+        path = filedialog.asksaveasfilename(
+            parent=self.winfo_toplevel(), defaultextension=".docx",
+            initialfile=_default_filename(concert, ext=".docx"),
+            filetypes=[("Word documents", "*.docx")])
+        if not path:
+            return
         note = f"Format: {fmt}"
         if folded:
-            note += ("\nOpening from here pre-selects “Booklet, side-fold” "
-                     "printing. If you open the file later on its own, pick "
-                     "“Booklet, side-fold” in the Print settings.")
-        from concert_program_pub import PRINT_BOOKLET_SIDE_FOLD
+            note += ("\nIt is set up as a Word “Book fold”: print on both "
+                     "sides, flipping on the SHORT edge, then fold the stack "
+                     "in half.")
         self._run_publisher(
-            f"Building the {fmt} program in Microsoft Publisher…",
-            lambda: __import__("concert_program_pub").build_program_pub(
+            f"Building the {fmt} program as a Word document…",
+            lambda: __import__("concert_program_docx").build_program_docx(
                 path, concert, pieces, personnel,
                 school_name=school, director=director,
                 layout=opts["layout"]),
-            path, done_note=note,
-            open_style=PRINT_BOOKLET_SIDE_FOLD if folded else None)
+            path, done_note=note, app="Word")
 
     def _program_options(self, prefill):
         """The Program Builder: format choice plus every fillable text block
@@ -777,9 +810,24 @@ class ConcertsView(ttk.Frame):
         from ui.theme import wheel_scrolls
         wheel_scrolls(canvas)
 
+        # ── Made in ──
+        # Word first: Microsoft is retiring Publisher, and Publisher says so
+        # in a banner across its own window.  Still offered, for as long as
+        # it opens, to anyone who would rather keep their Publisher habits.
+        ttk.Label(body, text="Make it in", font=("Segoe UI", 9, "bold")
+                  ).pack(anchor=W, pady=(4, 0))
+        app_var = tk.StringVar(value=self.db.get_program_setting(
+            "program_app", "word"))
+        ttk.Radiobutton(body, text="Word  (recommended)",
+                        value="word", variable=app_var,
+                        bootstyle=PRIMARY).pack(anchor=W, padx=8)
+        ttk.Radiobutton(body, text="Publisher  (being retired by Microsoft)",
+                        value="publisher", variable=app_var,
+                        bootstyle=PRIMARY).pack(anchor=W, padx=8)
+
         # ── Format ──
         ttk.Label(body, text="Format", font=("Segoe UI", 9, "bold")
-                  ).pack(anchor=W, pady=(4, 0))
+                  ).pack(anchor=W, pady=(10, 0))
         layout_var = tk.StringVar(value=self.db.get_program_setting(
             "program_layout", "full"))
         ttk.Radiobutton(body, text="Full page — 8.5×11\"  (print "
@@ -787,7 +835,7 @@ class ConcertsView(ttk.Frame):
                         value="full", variable=layout_var,
                         bootstyle=PRIMARY).pack(anchor=W, padx=8)
         ttk.Radiobutton(body, text="Folded booklet — 5.5×8.5\" pages  (print "
-                                   "with Publisher's “Booklet, side-fold”)",
+                                   "double-sided and fold in half)",
                         value="folded", variable=layout_var,
                         bootstyle=PRIMARY).pack(anchor=W, padx=8)
 
@@ -841,6 +889,7 @@ class ConcertsView(ttk.Frame):
 
         def _ok():
             out["v"] = {
+                "app": app_var.get(),
                 "layout": layout_var.get(),
                 "directors": dir_var.get().strip(),
                 "special_guests": guest_var.get().strip(),
@@ -849,6 +898,7 @@ class ConcertsView(ttk.Frame):
                 "extra_info": extra_t.get("1.0", "end").strip(),
             }
             self.db.set_program_setting("program_layout", out["v"]["layout"])
+            self.db.set_program_setting("program_app", out["v"]["app"])
             win.destroy()
 
         ttk.Button(btns, text="Cancel", bootstyle=(SECONDARY, OUTLINE),
@@ -859,10 +909,13 @@ class ConcertsView(ttk.Frame):
         self.wait_window(win)
         return out["v"]
 
-    def _run_publisher(self, message, job, path, done_note="", open_style=None):
-        """Run a Publisher COM job in a worker thread with a small progress
-        window (Publisher takes a few seconds to start).  open_style: print
-        style to pre-select when the user opens the result (booklet fold)."""
+    def _run_publisher(self, message, job, path, done_note="", open_style=None,
+                       app="Publisher"):
+        """Build a program or details page in a worker thread with a small
+        progress window (Publisher takes a few seconds to start; a Word file
+        is quick but shares the same path).  open_style: Publisher print
+        style to pre-select when the user opens the result (booklet fold).
+        ``app`` is which program the file belongs to, for the wording."""
         win = ttk.Toplevel(master=self.winfo_toplevel())
         win.title("Working…")
         win.grab_set()
@@ -887,15 +940,18 @@ class ConcertsView(ttk.Frame):
                     pass
                 if err:
                     Messagebox.show_error(
-                        f"Couldn't create the Publisher file:\n{err}",
-                        title="Publisher Error", parent=self.winfo_toplevel())
+                        f"Couldn't create the {app} file:\n{err}",
+                        title=f"{app} Error", parent=self.winfo_toplevel())
                 else:
                     note = f"\n{done_note}" if done_note else ""
                     if Messagebox.yesno(
-                            f"Saved:\n{path}{note}\n\nOpen it in Publisher now?",
+                            f"Saved:\n{path}{note}\n\nOpen it in {app} now?",
                             title="Done", parent=self.winfo_toplevel()) == "Yes":
                         def _open():
                             try:
+                                if app == "Word":
+                                    os.startfile(path)
+                                    return
                                 from concert_program_pub import open_pub
                                 open_pub(path, open_style)
                             except Exception:
@@ -909,6 +965,11 @@ class ConcertsView(ttk.Frame):
 
 
 # ═══════════════════════════════════════════ Past-concert viewer ═════════════
+
+def _is_past(date_str):
+    days = ct.days_until(date_str)
+    return days is not None and days < 0
+
 
 def _scroll_to_card(inner, item_id, widgets):
     """Scroll a card list so the card for ``item_id`` is at the top."""
@@ -924,21 +985,27 @@ def _scroll_to_card(inner, item_id, widgets):
 
 
 class _PastConcertDialog(ttk.Toplevel):
-    """Read-only look at a finished concert — when, where, who played what —
-    with one button to reuse it all as the template for the next one."""
+    """A finished concert at a glance — when, where, who played what — with
+    a button to reuse it all as the template for the next one, and one to
+    edit it: what was learned on the night (the arrival time that was too
+    late, the set-up that took longer) is worth writing down while it is
+    remembered, so next year's copy starts from the corrected version."""
 
     def __init__(self, parent_view, year, concert, pdb):
         super().__init__(parent_view.winfo_toplevel())
         self.view = parent_view
         self.concert = concert
-        self.title(f"{concert.get('title')} — {year} (read-only)")
+        self._pdb = pdb
+        self.title(f"{concert.get('title')} — {year}")
         self.resizable(True, True)
         self.grab_set()
 
         ttk.Label(self, text=f"🕰  {concert.get('title')} — {year}",
                   font=("Segoe UI", 12, "bold"),
                   bootstyle=PRIMARY).pack(anchor=W, padx=16, pady=(12, 0))
-        ttk.Label(self, text="Read-only — this concert has already happened.",
+        ttk.Label(self, text="This concert has already happened. Edit it to "
+                             "fix the record or to leave it the way you want "
+                             "next year's to start.",
                   font=("Segoe UI", 8), foreground=muted_fg()).pack(anchor=W, padx=16)
 
         lines = []
@@ -999,7 +1066,15 @@ class _PastConcertDialog(ttk.Toplevel):
                    command=self.destroy).pack(side=RIGHT, padx=4)
         ttk.Button(btns, text="📋 Use as Template for a New Concert…",
                    bootstyle=SUCCESS, command=self._reuse).pack(side=RIGHT, padx=4)
+        if pdb is not None:
+            ttk.Button(btns, text="✏ Edit…", bootstyle=(PRIMARY, OUTLINE),
+                       command=self._edit).pack(side=LEFT, padx=4)
         fit_window(self, 620, 600)
+
+    def _edit(self):
+        concert, pdb = self.concert, self._pdb
+        self.destroy()
+        self.view._edit_concert(concert, db=pdb)
 
     def _reuse(self):
         template = ct.concert_template(self.concert)
@@ -1064,8 +1139,10 @@ class _ConcertDialog(ttk.Toplevel):
     """Everything about one concert, in three small tabs."""
 
     def __init__(self, parent, seed=None, program_type="band", editing=False,
+                 confirm_past=False,
                  main_db=None, student_year=None):
         super().__init__(parent.winfo_toplevel())
+        self._confirm_past = confirm_past
         self.result = None
         seed = seed or {}
         self.title("Edit Concert" if editing else "New Concert")
@@ -1314,6 +1391,14 @@ class _ConcertDialog(ttk.Toplevel):
         if not data.get("rehearsals") and ct.needs_tutorial_template(
                 data.get("concert_date"), data["ensembles"]):
             data["rehearsals"] = ct.TUTORIAL_TEMPLATE
+        # A concert that has already happened is the record of what was
+        # done.  Changing it is allowed (that is how next year's copy gets
+        # the corrected arrival time) but never by accident.
+        if self._confirm_past and Messagebox.yesno(
+                f"“{title}” has already happened.\n\n"
+                "Save these changes to it?",
+                title="Change a Past Concert?", parent=self) != "Yes":
+            return
         self.result = data
         self.destroy()
 
@@ -1661,7 +1746,7 @@ class _DetailsDialog(ttk.Toplevel):
                   font=("Segoe UI", 12, "bold"),
                   bootstyle=PRIMARY).pack(anchor=W, padx=16, pady=(12, 2))
         ttk.Label(self, text="Copy the text straight into an email/newsletter, "
-                             "or export an editable Publisher page to print.",
+                             "or export an editable Word page to print.",
                   font=("Segoe UI", 8), foreground=muted_fg()).pack(anchor=W, padx=16)
 
         text = ct.details_text(concert)
@@ -1675,8 +1760,11 @@ class _DetailsDialog(ttk.Toplevel):
         btns.pack(fill=X, padx=16, pady=(0, 12))
         ttk.Button(btns, text="Close", bootstyle=(SECONDARY, OUTLINE),
                    command=self.destroy).pack(side=RIGHT, padx=4)
-        ttk.Button(btns, text="🖨 Export Publisher Page (.pub)",
-                   bootstyle=(SUCCESS, OUTLINE),
+        ttk.Button(btns, text="🖨 Export Word Page (.docx)",
+                   bootstyle=SUCCESS,
+                   command=self._export_docx).pack(side=RIGHT, padx=4)
+        ttk.Button(btns, text="Publisher (.pub)",
+                   bootstyle=(PRIMARY, OUTLINE),
                    command=self._export_pub).pack(side=RIGHT, padx=4)
         self._copy_btn = ttk.Button(btns, text="📋 Copy Text",
                                     bootstyle=PRIMARY,
@@ -1688,6 +1776,20 @@ class _DetailsDialog(ttk.Toplevel):
         _copy(self, text)
         self._copy_btn.config(text="✓ Copied!")
         self.after(1600, lambda: self._copy_btn.config(text="📋 Copy Text"))
+
+    def _export_docx(self):
+        path = filedialog.asksaveasfilename(
+            parent=self, defaultextension=".docx",
+            initialfile=_default_filename(self.concert, "Details", ".docx"),
+            filetypes=[("Word documents", "*.docx")])
+        if not path:
+            return
+        self._parent_view._run_publisher(
+            "Building the details page as a Word document…",
+            lambda: __import__("concert_program_docx").build_details_docx(
+                path, self.concert, school_name=self.school_name),
+            path, app="Word")
+        self.destroy()
 
     def _export_pub(self):
         path = filedialog.asksaveasfilename(
@@ -1800,10 +1902,10 @@ class _RemindersDialog(ttk.Toplevel):
                 ttk.Button(row, text="✓ Mark Sent", bootstyle=(SUCCESS, OUTLINE),
                            command=lambda l=label: self._mark(l)).pack(side=LEFT, padx=2)
 
-        ttk.Label(self, text="Workflow: copy the addresses into BCC, copy the "
-                             "email text, adjust anything personal, send — then "
-                             "mark the stage sent so the Concerts list stops "
-                             "flagging it.",
+        ttk.Label(self, text="Workflow: open the email template, adjust "
+                             "anything personal (your edits save themselves), "
+                             "open it in Outlook and send. Then mark the stage "
+                             "sent so the Concerts list stops flagging it.",
                   font=("Segoe UI", 8), foreground=muted_fg(), wraplength=560,
                   justify=LEFT).pack(anchor=W, padx=18, pady=(4, 0))
 
@@ -1865,9 +1967,11 @@ class _RemindersDialog(ttk.Toplevel):
         ttk.Entry(srow, textvariable=subj_var).pack(side=LEFT, fill=X,
                                                     expand=True, padx=(8, 0))
 
-        box = tk.Text(win, font=("Calibri", 11), width=76, height=18,
-                      relief="solid", bd=1, wrap=WORD)
-        box.insert("1.0", body)
+        # Saves itself as she types, formatting and all: there is no Save
+        # button because nothing is left for one to do.
+        from ui.email_editor import RichEmailBox, copy_formatted
+        box = RichEmailBox(win, stored=body, on_save=self._persist_families,
+                           width=76, height=18)
         box.pack(fill=BOTH, expand=True, padx=16, pady=6)
 
         status = ttk.Label(win, text="", font=("Segoe UI", 9),
@@ -1876,25 +1980,26 @@ class _RemindersDialog(ttk.Toplevel):
 
         def flash(msg):
             status.config(text=msg)
-            win.after(2000, lambda: status.config(text=""))
+            win.after(2000, lambda: status.winfo_exists()
+                      and status.config(text=""))
 
         def copy_body():
-            text = box.get("1.0", "end").strip()
-            self._persist_families(text)
-            _copy(win, text)
-            flash("✓ Email body copied (and saved with this concert).")
+            box.save_now()
+            copy_formatted(win, box.plain(), box.html())
+            flash("✓ Email body copied.")
 
         def copy_all():
-            text = box.get("1.0", "end").strip()
-            self._persist_families(text)
-            _copy(win, f"Subject: {subj_var.get().strip()}\n\n{text}")
-            flash("✓ Subject + body copied (and saved with this concert).")
+            box.save_now()
+            subj = subj_var.get().strip()
+            html = box.html()
+            copy_formatted(win, f"Subject: {subj}\n\n{box.plain()}",
+                           f"<p>Subject: {subj}</p>{html}" if html else "")
+            flash("✓ Subject + body copied.")
 
         def reset_auto():
             self._persist_families("")
             _, fresh = self._family_email(stage)
-            box.delete("1.0", "end")
-            box.insert("1.0", fresh)
+            box.load(fresh)
             flash("↺ Back to the auto-generated email.")
 
         btns = ttk.Frame(win)
@@ -1906,11 +2011,12 @@ class _RemindersDialog(ttk.Toplevel):
         ttk.Button(btns, text="📋 Copy Body Only", bootstyle=(PRIMARY, OUTLINE),
                    command=copy_body).pack(side=RIGHT, padx=4)
         add_send_button(btns, win, self.base_dir,
-                        subj_var.get, lambda: box.get("1.0", "end"),
+                        subj_var.get, box.plain,
                         lambda: self._addresses,
-                        on_before_send=lambda s, t: self._persist_families(t),
+                        on_before_send=lambda s, t: box.save_now(),
                         flash=flash,
-                        saved_note="Saved with this concert.")
+                        saved_note="Saved with this concert.",
+                        get_html=box.html)
         ttk.Button(btns, text="↺ Reset to Auto", bootstyle=(SECONDARY, OUTLINE),
                    command=reset_auto).pack(side=LEFT, padx=4)
         fit_window(win, 700, 560)
@@ -1948,11 +2054,11 @@ class _RemindersDialog(ttk.Toplevel):
         ttk.Label(win, text="✉  Staff & facilities email",
                   font=("Segoe UI", 12, "bold"),
                   bootstyle=PRIMARY).pack(anchor=W, padx=16, pady=(12, 2))
-        ttk.Label(win, text="Copying saves your edits as this concert's "
-                            "staff email, and the next concert starts from "
-                            "it — update the dates and details instead of "
-                            "rewriting. The To list is saved for every "
-                            "concert this year.",
+        ttk.Label(win, text="Your edits save themselves as this concert's "
+                            "staff email, formatting included, and the next "
+                            "concert starts from it: update the dates and "
+                            "details instead of rewriting. The To list is "
+                            "saved for every concert this year.",
                   font=("Segoe UI", 8), foreground=muted_fg(),
                   wraplength=560, justify=LEFT).pack(anchor=W, padx=16)
 
@@ -1971,9 +2077,9 @@ class _RemindersDialog(ttk.Toplevel):
         subj_var = tk.StringVar(value=subject)
         ttk.Entry(srow, textvariable=subj_var).pack(side=LEFT, fill=X,
                                                     expand=True, padx=(8, 0))
-        box = tk.Text(win, font=("Calibri", 11), width=76, height=20,
-                      relief="solid", bd=1, wrap=WORD)
-        box.insert("1.0", self._staff_body())
+        from ui.email_editor import RichEmailBox, copy_formatted
+        box = RichEmailBox(win, stored=self._staff_body(),
+                           on_save=self._persist_staff, width=76, height=20)
         box.pack(fill=BOTH, expand=True, padx=16, pady=6)
 
         status = ttk.Label(win, text="", font=("Segoe UI", 9),
@@ -1982,15 +2088,22 @@ class _RemindersDialog(ttk.Toplevel):
 
         def flash(msg):
             status.config(text=msg)
-            win.after(2000, lambda: status.config(text=""))
+            win.after(2000, lambda: status.winfo_exists()
+                      and status.config(text=""))
 
-        def save_all():
-            self._persist_staff(box.get("1.0", "end").strip())
+        def save_addresses(*_a):
             try:
                 self.db.set_program_setting("staff_addresses",
                                             to_var.get().strip())
             except Exception:
                 pass
+
+        # The To list saves itself too, as it is typed.
+        to_var.trace_add("write", save_addresses)
+
+        def save_all():
+            box.save_now()
+            save_addresses()
 
         def copy_addrs():
             save_all()
@@ -2003,20 +2116,21 @@ class _RemindersDialog(ttk.Toplevel):
 
         def copy_body():
             save_all()
-            _copy(win, box.get("1.0", "end").strip())
-            flash("✓ Body copied (and saved with this concert).")
+            copy_formatted(win, box.plain(), box.html())
+            flash("✓ Body copied.")
 
         def copy_all():
             save_all()
-            _copy(win, f"Subject: {subj_var.get().strip()}\n\n"
-                       f"{box.get('1.0', 'end').strip()}")
-            flash("✓ Subject + body copied (and saved with this concert).")
+            subj = subj_var.get().strip()
+            html = box.html()
+            copy_formatted(win, f"Subject: {subj}\n\n{box.plain()}",
+                           f"<p>Subject: {subj}</p>{html}" if html else "")
+            flash("✓ Subject + body copied.")
 
         def reset_auto():
             self._persist_staff("")
             _, fresh = ct.staff_email(self.concert, self.school)
-            box.delete("1.0", "end")
-            box.insert("1.0", fresh)
+            box.load(fresh)
             flash("↺ Back to the auto-generated skeleton.")
 
         b = ttk.Frame(win)
@@ -2037,7 +2151,7 @@ class _RemindersDialog(ttk.Toplevel):
             import email_launcher
             how = email_launcher.compose(
                 to=to_var.get().strip(), subject=subj_var.get().strip(),
-                body=box.get("1.0", "end").strip(), parent=win)
+                body=box.plain(), parent=win, html=box.html())
             flash("✓ Opened in Outlook (and saved with this concert)."
                   if how else "Couldn't open your email program — use Copy.")
 

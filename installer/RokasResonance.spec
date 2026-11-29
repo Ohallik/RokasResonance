@@ -76,6 +76,11 @@ hiddenimports = [
     "wind_rotation",
     # One spelling per class across stored records (lazy-imported at launch).
     "class_names_sync",
+    # Word concert programs (loaded by name from the Concerts tab) and the
+    # self-saving, formatted email template box.
+    "concert_program_docx",
+    "rich_text",
+    "ui.email_editor",
 ]
 hiddenimports += collect_submodules("ttkbootstrap")
 hiddenimports += collect_submodules("openpyxl")

@@ -45,7 +45,8 @@ def _ask_for_address(window, base_dir) -> str:
     return entered
 
 
-def open_message(window, base_dir, subject, body, bcc=(), saved_note=""):
+def open_message(window, base_dir, subject, body, bcc=(), saved_note="",
+                 html=""):
     """Open the finished message in Outlook, and say what happened.
 
     ``bcc`` is the family/chaperone list.  It never goes in To: a class list in
@@ -55,7 +56,7 @@ def open_message(window, base_dir, subject, body, bcc=(), saved_note=""):
         to = _ask_for_address(window, base_dir)
 
     how = email_launcher.compose(to=to, bcc=bcc, subject=subject, body=body,
-                                 parent=window)
+                                 parent=window, html=html)
     count = len([a for a in (bcc or []) if a])
     if how == "outlook":
         return (f"✓ Opened in Outlook, {count} address(es) in BCC."
@@ -80,7 +81,7 @@ def open_message(window, base_dir, subject, body, bcc=(), saved_note=""):
 
 def add_send_button(parent_row, window, base_dir, get_subject, get_body,
                     get_bcc, on_before_send=None, flash=None,
-                    saved_note="Saved for next time."):
+                    saved_note="Saved for next time.", get_html=None):
     """The primary button on an email template screen.
 
     ``on_before_send`` is what saves the edited text, and runs first, so the
@@ -91,7 +92,8 @@ def add_send_button(parent_row, window, base_dir, get_subject, get_body,
         if on_before_send:
             on_before_send(subject, body)
         message = open_message(window, base_dir, subject, body,
-                               get_bcc() or [], saved_note)
+                               get_bcc() or [], saved_note,
+                               html=(get_html() if get_html else "") or "")
         if message and flash:
             flash(message)
 
@@ -104,7 +106,8 @@ def add_send_button(parent_row, window, base_dir, get_subject, get_body,
 def add_send_hint(parent, extra=""):
     """The one line that answers "where do my edits go?" before it is asked."""
     from ui.theme import muted_fg
-    text = ("Your edits here are saved and reused next time. Changes you make "
+    text = ("Your edits here save themselves, formatting included, and are "
+            "reused next time. Changes you make "
             "in Outlook after it opens apply to that one message only" +
             (f" {extra}" if extra else "") + ".")
     return ttk.Label(parent, text=text, font=("Segoe UI", 8),

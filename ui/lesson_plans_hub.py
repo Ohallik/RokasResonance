@@ -539,24 +539,43 @@ class _UpcomingView(ttk.Frame):
                    command=self._bulk_add).pack(side=RIGHT)
 
         cols = ("when", "kind", "what", "who", "where")
-        self._tree = ttk.Treeview(self, columns=cols, show="headings", height=14)
-        for c, txt, w in (("when", "Date", 110), ("kind", "", 90),
-                          ("what", "What", 240), ("who", "Who's going", 200),
-                          ("where", "Where", 200)):
-            self._tree.heading(c, text=txt)
-            self._tree.column(c, width=fs(w), anchor=W)
-        self._tree.pack(fill=BOTH, expand=True, padx=14, pady=(4, 8))
-        # One click.  The line IS the event; selecting it and then having to
-        # find it again in the next window was the complaint.
-        self._tree.bind("<ButtonRelease-1>", self._click)
-        self._tree.bind("<Return>", self._open)
-        self._tree.tag_configure("past", foreground=muted_fg())
+
+        def make_tree(parent, height):
+            tree = ttk.Treeview(parent, columns=cols, show="headings",
+                                height=height)
+            for c, txt, w in (("when", "Date", 110), ("kind", "", 90),
+                              ("what", "What", 240), ("who", "Who's going", 200),
+                              ("where", "Where", 200)):
+                tree.heading(c, text=txt)
+                tree.column(c, width=fs(w), anchor=W)
+            # One click.  The line IS the event; selecting it and then having
+            # to find it again in the next window was the complaint.
+            tree.bind("<ButtonRelease-1>", lambda e, t=tree: self._click(e, t))
+            tree.bind("<Return>", lambda e, t=tree: self._open(t))
+            return tree
+
+        # What has already happened this year sits in its own list at the
+        # bottom, newest first, the way finished field trips do.  It used to
+        # be mixed into the one list in gray, ABOVE everything still to come,
+        # so by spring the first screenful was all history.
+        done = tk.LabelFrame(self, text=" Completed this year ",
+                             font=("Segoe UI", fs(10), "bold"), padx=4, pady=2)
+        done.pack(side=BOTTOM, fill=X, padx=14, pady=(0, 10))
+        ttk.Label(done, text="Click one to look back at it, edit it, or reuse "
+                             "it as the start of the next one.",
+                  font=("Segoe UI", fs(8)),
+                  foreground=muted_fg()).pack(anchor=W)
+        self._done_tree = make_tree(done, 5)
+        self._done_tree.pack(fill=X, pady=(2, 2))
 
         self._empty = ttk.Label(
             self, text="", font=("Segoe UI", fs(9)), foreground=muted_fg(),
             wraplength=fs(46) * 12, justify=LEFT)
-        self._empty.pack(anchor=W, padx=14, pady=(0, 10))
-        self._rows = []
+        self._empty.pack(side=BOTTOM, anchor=W, padx=14, pady=(0, 6))
+
+        self._tree = make_tree(self, 10)
+        self._tree.pack(fill=BOTH, expand=True, padx=14, pady=(4, 8))
+        self._rows = {}
         self.refresh()
 
     @property
@@ -586,8 +605,9 @@ class _UpcomingView(ttk.Frame):
 
     def refresh(self):
         from datetime import date as _date
-        for iid in self._tree.get_children():
-            self._tree.delete(iid)
+        for tree in (self._tree, self._done_tree):
+            for iid in tree.get_children():
+                tree.delete(iid)
         year = self._year()
         items = []
         try:
@@ -619,41 +639,44 @@ class _UpcomingView(ttk.Frame):
         # day yet, and it should not sit above tomorrow's concert.
         items.sort(key=lambda x: (not x["date"], x["date"]))
         today = _date.today().isoformat()
-        self._rows = items
-        for i, x in enumerate(items):
-            past = bool(x["date"]) and x["date"] < today
-            self._tree.insert(
-                "", "end", iid=str(i),
-                values=(self._pretty(x["date"]), x["label"], x["what"],
-                        x["who"], x["where"]),
-                tags=("past",) if past else ())
+        ahead = [x for x in items if not x["date"] or x["date"] >= today]
+        done = [x for x in items if x["date"] and x["date"] < today]
+        done.reverse()                       # most recent first
+        self._rows = {}
+        for tree, group, prefix in ((self._tree, ahead, "u"),
+                                    (self._done_tree, done, "d")):
+            for i, x in enumerate(group):
+                iid = "%s%d" % (prefix, i)
+                self._rows[iid] = x
+                tree.insert(
+                    "", "end", iid=iid,
+                    values=(self._pretty(x["date"]), x["label"], x["what"],
+                            x["who"], x["where"]))
         if not items:
             self._empty.config(
                 text="Nothing on the calendar yet. Click “Add several dates” "
                      "to put the year's concerts and trips in at once, or add "
                      "one at a time under Concerts and Field Trips.")
         else:
-            ahead = sum(1 for x in items if not x["date"] or x["date"] >= today)
             self._empty.config(
-                text="%d coming up, %d already done."
-                     % (ahead, len(items) - ahead))
+                text="%d coming up, %d completed." % (len(ahead), len(done)))
 
-    def _click(self, event):
-        iid = self._tree.identify_row(event.y)
-        if not iid or self._tree.identify_region(event.x, event.y) == "heading":
+    def _click(self, event, tree=None):
+        tree = tree or self._tree
+        iid = tree.identify_row(event.y)
+        if not iid or tree.identify_region(event.x, event.y) == "heading":
             return
-        self._tree.selection_set(iid)
-        self._open()
+        tree.selection_set(iid)
+        self._open(tree)
 
-    def _open(self, _event=None):
-        sel = self._tree.selection()
+    def _open(self, tree=None):
+        tree = tree if isinstance(tree, ttk.Treeview) else self._tree
+        sel = tree.selection()
         if not sel:
             return
-        try:
-            row = self._rows[int(sel[0])]
-        except (ValueError, IndexError):
-            return
-        self._on_open(row["kind"], row["id"])
+        row = self._rows.get(sel[0])
+        if row:
+            self._on_open(row["kind"], row["id"])
 
     def _bulk_add(self):
         dlg = _BulkEventsDialog(self, self._db, self._year())

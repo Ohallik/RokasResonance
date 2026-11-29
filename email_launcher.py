@@ -45,7 +45,8 @@ def _join(addresses) -> str:
     return "; ".join(a.strip() for a in (addresses or []) if a and a.strip())
 
 
-def compose(to="", bcc="", subject="", body="", cc="", parent=None) -> str:
+def compose(to="", bcc="", subject="", body="", cc="", parent=None,
+            html="") -> str:
     """Open a new message, filled in.  Returns how it was opened:
 
     "outlook"   - opened in Outlook, everything in place
@@ -58,7 +59,9 @@ def compose(to="", bcc="", subject="", body="", cc="", parent=None) -> str:
     subject = (subject or "").strip()
     body = body or ""
 
-    if _open_in_outlook(to, cc, bcc, subject, body):
+    # ``html`` is the same message with its bold and colors.  Only Outlook
+    # can take it; a mailto link carries plain words and nothing else.
+    if _open_in_outlook(to, cc, bcc, subject, body, html):
         return "outlook"
 
     link = _mailto_link(to, cc, bcc, subject, body)
@@ -79,7 +82,7 @@ def compose(to="", bcc="", subject="", body="", cc="", parent=None) -> str:
     return ""
 
 
-def _open_in_outlook(to, cc, bcc, subject, body) -> bool:
+def _open_in_outlook(to, cc, bcc, subject, body, html="") -> bool:
     """Build the message in Outlook itself.  False if Outlook isn't here."""
     if not sys.platform.startswith("win"):
         return False
@@ -105,7 +108,14 @@ def _open_in_outlook(to, cc, bcc, subject, body) -> bool:
         if bcc:
             mail.BCC = bcc
         mail.Subject = subject
+        # Formatting is a nicety; the words are the message.  If this
+        # Outlook will not take the formatted version, send the plain one.
         mail.Body = body
+        if html:
+            try:
+                mail.HTMLBody = html
+            except Exception:
+                mail.Body = body
         mail.Display(False)                   # show it; False = don't go modal
         return True
     except Exception:
