@@ -318,6 +318,9 @@ class MusicDialog(ttk.Toplevel):
             variable=self._signature_unconfirmed[field],
             bootstyle=WARNING,
         ).pack(side=LEFT, padx=6)
+        # The first sync ran before this field existed, so a blank new piece
+        # would otherwise read "Confirmed by user".
+        self._sync_signature_confirmation_text(field)
 
     def _signature_field(self, parent, label, field, options):
         frame = ttk.Frame(parent)
@@ -366,6 +369,7 @@ class MusicDialog(ttk.Toplevel):
                                  else "time signatures"))
         popup.transient(self)
         popup.grab_set()
+        popup.bind("<Destroy>", lambda e: self._regrab(e, popup), add="+")
         popup.resizable(False, False)
         ttk.Label(
             popup, text="Ctrl+click to select multiple values.",
@@ -426,7 +430,11 @@ class MusicDialog(ttk.Toplevel):
         def save_selection():
             add_custom_value()
             chosen = [options[index] for index in listbox.curselection()]
-            self._vars[field].set(", ".join(chosen))
+            new_value = ", ".join(chosen)
+            if chosen != self._split_signature_values(self._vars[field].get()):
+                # She picked these herself, so they are no longer AI guesses.
+                self._signature_unconfirmed[field].set(False)
+            self._vars[field].set(new_value)
             popup.destroy()
 
         ttk.Button(
@@ -444,6 +452,17 @@ class MusicDialog(ttk.Toplevel):
         popup.bind("<Escape>", lambda _event: popup.destroy())
         popup.bind("<Return>", lambda _event: save_selection())
         listbox.focus_set()
+
+    def _regrab(self, event, popup):
+        """The picker took the grab; hand it back when it closes so this
+        dialog stays modal."""
+        if str(event.widget) != str(popup):
+            return
+        try:
+            if self.winfo_exists():
+                self.grab_set()
+        except tk.TclError:
+            pass
 
     def _sync_signature_confirmation_text(self, field):
         value = self._vars.get(field)

@@ -1098,6 +1098,19 @@ class MusicManager(ttk.Frame):
                     popup.overrideredirect(True)
                     popup.transient(dlg)
                     dropdown_data["popup"] = popup
+
+                    def regrab(event, popup=popup):
+                        # The popup takes the grab; give it back to the
+                        # filter window so that window stays modal.
+                        if str(event.widget) != str(popup):
+                            return
+                        try:
+                            if dlg.winfo_exists():
+                                dlg.grab_set()
+                        except tk.TclError:
+                            pass
+
+                    popup.bind("<Destroy>", regrab, add="+")
                     button = dropdown_data["button"]
                     popup.geometry(
                         f"+{button.winfo_rootx()}+"

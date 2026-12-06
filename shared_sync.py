@@ -162,6 +162,31 @@ class SharedSync:
             if s[:12].upper() == "CREATE TABLE" and "IF NOT EXISTS" not in s[:40].upper():
                 s = s[:12] + " IF NOT EXISTS" + s[12:]
             self.remote.execute(s)
+        self._add_missing_remote_columns()
+
+    def _add_missing_remote_columns(self):
+        """A release that adds a column migrates the LOCAL table only, and the
+        cloud's CREATE TABLE IF NOT EXISTS is a no-op for a table that already
+        exists.  Without this, every shared write naming the new column fails on
+        the cloud with "no such column"."""
+        with self._local_conn() as c:
+            local_cols = {
+                t: c.execute(f"PRAGMA table_info({t})").fetchall()
+                for t in self.tables
+            }
+        for t, cols in local_cols.items():
+            remote = self.remote.execute(f"PRAGMA table_info({t})")
+            have = {r.get("name") for r in remote.get("rows", [])}
+            if not have:
+                continue
+            for col in cols:
+                name, ctype, dflt = col["name"], col["type"], col["dflt_value"]
+                if name in have:
+                    continue
+                ddl = f"ALTER TABLE {t} ADD COLUMN {name} {ctype or ''}".rstrip()
+                if dflt is not None:
+                    ddl += f" DEFAULT {dflt}"
+                self.remote.execute(ddl)
 
     # ── full transfers ──
     def _read_local_rows(self, table):
@@ -229,6 +254,11 @@ class SharedSync:
         best-effort pull.  If offline, stay active on the last-known mirror
         (reads work; shared writes will fail until back online)."""
         self.active = True
+        try:
+            # An update may have added columns to the shared tables.
+            self.ensure_remote_schema()
+        except Exception as e:
+            self.last_error = str(e)
         return self.refresh()
 
     def refresh(self):
