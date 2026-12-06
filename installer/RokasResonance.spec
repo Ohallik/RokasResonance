@@ -81,6 +81,8 @@ hiddenimports = [
     "concert_program_docx",
     "rich_text",
     "ui.email_editor",
+    # Ctrl+click multi-select shared by the music Edit and Search/Filter windows.
+    "ui.music_selection",
 ]
 hiddenimports += collect_submodules("ttkbootstrap")
 hiddenimports += collect_submodules("openpyxl")
