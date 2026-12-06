@@ -50,6 +50,14 @@ def _classify(sql: str):
     return table, is_insert
 
 
+def _local_only(conn, table: str, row: dict) -> dict:
+    """Drop columns the LOCAL table doesn't have.  The cloud can be ahead of
+    this copy (a co-director on a newer release added a column), and a mirror
+    insert naming an unknown column would fail the whole pull."""
+    have = {r[1] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    return {k: v for k, v in row.items() if k in have}
+
+
 def _insert_sql(table: str, row: dict):
     cols = list(row.keys())
     ph = ", ".join("?" for _ in cols)
@@ -99,7 +107,7 @@ class _SyncConnection:
             # Cloud assigns the id; mirror the returned row locally so ids match.
             row = self._engine.remote.insert_returning(table, sql, list(params))
             if row:
-                isql, iargs = _insert_sql(table, row)
+                isql, iargs = _insert_sql(table, _local_only(self._conn, table, row))
                 self._conn.execute(isql, iargs)
                 return _FakeCursor(lastrowid=row.get("id"))
             return _FakeCursor(lastrowid=None)
@@ -186,7 +194,24 @@ class SharedSync:
                 ddl = f"ALTER TABLE {t} ADD COLUMN {name} {ctype or ''}".rstrip()
                 if dflt is not None:
                     ddl += f" DEFAULT {dflt}"
-                self.remote.execute(ddl)
+                try:
+                    self.remote.execute(ddl)
+                except TursoOffline:
+                    raise
+                except Exception:
+                    # e.g. "duplicate column" when the co-director's copy added
+                    # it a moment ago; keep going with the other columns.
+                    continue
+                # Mirror database.py's migration: a signature that was already
+                # there has no recorded source, so it starts out unconfirmed.
+                # Without this the pull that follows would copy the cloud's
+                # DEFAULT 0 over every local "unconfirmed" flag.
+                if t == "sheet_music" and name in (
+                        "key_signature_unconfirmed", "time_signature_unconfirmed"):
+                    base = name[:-len("_unconfirmed")]
+                    self.remote.execute(
+                        f"UPDATE {t} SET {name}=1 "
+                        f"WHERE TRIM(COALESCE({base},'')) != ''")
 
     # ── full transfers ──
     def _read_local_rows(self, table):
@@ -226,7 +251,7 @@ class SharedSync:
                 conn.execute(f"DELETE FROM {t}")
             for t in self.tables:
                 for row in remote_data[t]:
-                    isql, iargs = _insert_sql(t, row)
+                    isql, iargs = _insert_sql(t, _local_only(conn, t, row))
                     conn.execute(isql, iargs)
             conn.execute("COMMIT")
         except Exception:
@@ -257,6 +282,10 @@ class SharedSync:
         try:
             # An update may have added columns to the shared tables.
             self.ensure_remote_schema()
+        except TursoOffline as e:
+            # Offline: don't wait out a second timeout on the pull as well.
+            self.last_error = str(e)
+            return False
         except Exception as e:
             self.last_error = str(e)
         return self.refresh()

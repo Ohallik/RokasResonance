@@ -964,13 +964,17 @@ class MusicManager(ttk.Frame):
         self._update_filter_button()
 
     def _filter_facets(self):
-        return [
+        facets = [
             ("genre", "Genre"),
             ("ensemble", "Voicing" if self.mode == "choir" else "Ensemble"),
             ("difficulty", "Grade"),
             ("key_signature", "Key Signature"),
-            ("time_signature", "Time Signature"),
         ]
+        # Choir pieces have no time-signature field, so that filter could
+        # never match anything.
+        if self.mode != "choir":
+            facets.append(("time_signature", "Time Signature"))
+        return facets
 
     def _ensure_filter_options(self):
         """Refresh catalog facets and keep the filter usable with sparse data."""
@@ -1000,7 +1004,7 @@ class MusicManager(ttk.Frame):
 
         if not self._filter_options.get("key_signature"):
             self._filter_options["key_signature"] = list(KEY_SIGNATURE_OPTIONS)
-        if not self._filter_options.get("time_signature"):
+        if self.mode != "choir" and not self._filter_options.get("time_signature"):
             self._filter_options["time_signature"] = list(TIME_SIGNATURE_OPTIONS)
 
     def _update_filter_button(self):
