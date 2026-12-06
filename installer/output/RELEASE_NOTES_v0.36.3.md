@@ -13,5 +13,5 @@
 
 ## Fixes
 - **Choosing a key or time signature in Search/Filter no longer freezes Roka.** The choices now open in their own small window on top.
-- **Shared music libraries (co-directors) keep their key/time "unconfirmed" markers** when the update runs, and keep syncing even if one director updates before the other.
+- **Shared music libraries (co-directors) keep their key/time "unconfirmed" markers** when the update runs. Both co-directors should install this update.
 - **Choir libraries no longer show a Time Signature filter**, since choir pieces have no time signature to match.
