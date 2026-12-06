@@ -1094,8 +1094,14 @@ class MusicManager(ttk.Frame):
                         existing.lift()
                         return
 
+                    # A normal titled window, NOT overrideredirect: on Windows a
+                    # borderless popup opened behind the filter window while
+                    # still holding the grab, freezing the whole app.
                     popup = ttk.Toplevel(master=dlg)
-                    popup.overrideredirect(True)
+                    popup.title("Choose " + ("key signatures"
+                                             if key == "key_signature"
+                                             else "time signatures"))
+                    popup.resizable(False, False)
                     popup.transient(dlg)
                     dropdown_data["popup"] = popup
 
@@ -1169,7 +1175,11 @@ class MusicManager(ttk.Frame):
                     ).pack(side=RIGHT)
                     popup.bind("<Escape>", lambda _event: popup.destroy())
                     popup.bind("<Return>", lambda _event: save_dropdown_selection())
+                    popup.protocol("WM_DELETE_WINDOW", popup.destroy)
+                    popup.lift()
+                    popup.update_idletasks()
                     popup.grab_set()
+                    popup.focus_force()
                     listbox.focus_set()
 
                 dropdown.config(command=open_signature_dropdown)
