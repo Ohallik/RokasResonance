@@ -269,6 +269,8 @@ class Database:
                     genre TEXT,
                     ensemble_type TEXT,
                     difficulty TEXT,
+                    key_signature_unconfirmed INTEGER DEFAULT 0,
+                    time_signature_unconfirmed INTEGER DEFAULT 0,
                     file_path TEXT,
                     file_type TEXT,
                     num_pages INTEGER,
@@ -527,6 +529,22 @@ class Database:
                     conn.commit()
                 except Exception:
                     pass
+            for field in ("key_signature", "time_signature"):
+                flag = f"{field}_unconfirmed"
+                if flag not in {
+                    row[1] for row in conn.execute(
+                        "PRAGMA table_info(sheet_music)"
+                    ).fetchall()
+                }:
+                    conn.execute(
+                        f"ALTER TABLE sheet_music ADD COLUMN {flag} "
+                        "INTEGER DEFAULT 0"
+                    )
+                    conn.execute(
+                        f"UPDATE sheet_music SET {flag}=1 "
+                        f"WHERE TRIM(COALESCE({field},'')) != ''"
+                    )
+                    conn.commit()
             # Migrate: add choir-specific fields
             for col in ("voicing TEXT", "language TEXT", "accompaniment TEXT"):
                 try:
@@ -4672,6 +4690,14 @@ KEEPING IT
         genre: str = "",
         location: str = "",
         voicing: str = "",
+        genres=(),
+        ensembles=(),
+        difficulties=(),
+        locations=(),
+        publishers=(),
+        voicings=(),
+        key_signatures=(),
+        time_signatures=(),
         order_col: str = "title",
         order_asc: bool = True,
         limit: int = 200,
@@ -4690,18 +4716,58 @@ KEEPING IT
             params.append(site_id)
 
         if search:
-            tok = f"%{search}%"
-            where_parts.append(
-                "(sm.title LIKE ? OR sm.composer LIKE ? OR sm.arranger LIKE ? "
-                "OR sm.genre LIKE ? OR sm.ensemble_type LIKE ? "
-                "OR sm.key_signature LIKE ? OR sm.location LIKE ? "
-                "OR COALESCE(sm.voicing,'') LIKE ? OR COALESCE(sm.language,'') LIKE ?)"
+            search_columns = (
+                "sm.title", "sm.composer", "sm.arranger", "sm.genre",
+                "sm.ensemble_type", "sm.difficulty", "sm.key_signature",
+                "sm.time_signature", "sm.location", "sm.voicing", "sm.language",
+                "sm.accompaniment", "sm.publisher", "sm.notes", "sm.file_type",
+                "sm.source_file",
             )
-            params.extend([tok] * 9)
+            for term in search.split():
+                where_parts.append(
+                    "(" + " OR ".join(
+                        f"COALESCE({column},'') LIKE ?" for column in search_columns
+                    ) + ")"
+                )
+                params.extend([f"%{term}%"] * len(search_columns))
 
         if genre:
             where_parts.append("sm.genre=?")
             params.append(genre)
+
+        for column, values in (
+            ("genre", genres),
+            ("ensemble_type", ensembles),
+            ("difficulty", difficulties),
+            ("location", locations),
+            ("publisher", publishers),
+        ):
+            values = tuple(values or ())
+            if values:
+                placeholders = ",".join("?" for _ in values)
+                where_parts.append(f"COALESCE(sm.{column},'') IN ({placeholders})")
+                params.extend(values)
+
+        for column, values in (
+            ("key_signature", key_signatures),
+            ("time_signature", time_signatures),
+        ):
+            values = tuple(values or ())
+            if values:
+                membership_parts = []
+                normalized_column = (
+                    f"LOWER(',' || REPLACE("
+                    f"REPLACE(REPLACE(REPLACE(REPLACE(REPLACE("
+                    f"TRIM(COALESCE(sm.{column},'')), char(13), ','), "
+                    f"char(10), ','), ';', ','), '|', ','), ' ,', ','), "
+                    f"', ', ',') || ',')"
+                )
+                for value in values:
+                    membership_parts.append(
+                        f"{normalized_column} LIKE ('%,' || LOWER(?) || ',%')"
+                    )
+                    params.append(value.strip())
+                where_parts.append("(" + " OR ".join(membership_parts) + ")")
 
         if voicing:
             # A piece can hold several voicings ("SSA, SAB, SATB") — filter by
@@ -4710,6 +4776,17 @@ KEEPING IT
                 "(', ' || REPLACE(REPLACE(COALESCE(sm.voicing,''), ', ', ','), "
                 "',', ', ') || ', ') LIKE ('%, ' || ? || ', %')")
             params.append(voicing)
+
+        voicings = tuple(voicings or ())
+        if voicings:
+            membership_parts = []
+            for selected_voicing in voicings:
+                membership_parts.append(
+                    "(', ' || REPLACE(REPLACE(COALESCE(sm.voicing,''), ', ', ','), "
+                    "',', ', ') || ', ') LIKE ('%, ' || ? || ', %')"
+                )
+                params.append(selected_voicing)
+            where_parts.append("(" + " OR ".join(membership_parts) + ")")
 
         if location:
             where_parts.append("sm.location=?")
@@ -4800,6 +4877,46 @@ KEEPING IT
                     out.append(p2)
         return sorted(out)
 
+    def get_sheet_music_filter_options(self, mode="band", site_id=None) -> dict:
+        """Return the available values for each sheet-music filter facet."""
+        fields = [
+            "genre", "difficulty", "location", "publisher",
+            "key_signature", "time_signature",
+        ]
+        fields.append("voicing" if mode == "choir" else "ensemble_type")
+        where = ["is_active=1"]
+        params = []
+        if site_id:
+            where.append("(site_id = ? OR site_id IS NULL)")
+            params.append(site_id)
+        where_sql = " AND ".join(where)
+
+        options = {}
+        with self._connect() as conn:
+            for field in fields:
+                rows = conn.execute(
+                    f"SELECT DISTINCT {field} FROM sheet_music "
+                    f"WHERE {where_sql} AND {field} IS NOT NULL AND {field} != '' "
+                    f"ORDER BY {field} COLLATE NOCASE",
+                    params,
+                ).fetchall()
+                values = [str(row[0]).strip() for row in rows if str(row[0]).strip()]
+                if field in ("voicing", "key_signature", "time_signature"):
+                    split_values = set()
+                    for value in values:
+                        split_values.update(
+                            part.strip()
+                            for part in re.split(r"[,;\n\r|]+", value)
+                            if part.strip()
+                        )
+                    values = sorted(split_values, key=str.casefold)
+                options[field] = values
+        if mode == "choir":
+            options["ensemble"] = options.pop("voicing")
+        else:
+            options["ensemble"] = options.pop("ensemble_type")
+        return options
+
     def get_distinct_languages(self) -> list:
         with self._connect() as conn:
             rows = conn.execute(
@@ -4821,8 +4938,12 @@ KEEPING IT
             "difficulty", "file_path", "file_type", "num_pages", "notes",
             "key_signature", "time_signature", "location", "publisher", "source_file",
             "voicing", "language", "accompaniment", "site_id",
+            "key_signature_unconfirmed", "time_signature_unconfirmed",
         ]
-        values = [data.get(c) for c in cols]
+        values = [
+            int(bool(data.get(c, False))) if c.endswith("_unconfirmed") else data.get(c)
+            for c in cols
+        ]
         placeholders = ",".join(["?"] * len(cols))
         col_str = ",".join(cols)
         with self._connect() as conn:
@@ -4837,9 +4958,13 @@ KEEPING IT
             "difficulty", "file_path", "file_type", "num_pages", "notes", "is_active",
             "key_signature", "time_signature", "location", "publisher", "source_file",
             "voicing", "language", "accompaniment",
+            "key_signature_unconfirmed", "time_signature_unconfirmed",
         ]
         set_clause = ", ".join([f"{c}=?" for c in cols])
-        values = [data.get(c) for c in cols] + [music_id]
+        values = [
+            int(bool(data.get(c, False))) if c.endswith("_unconfirmed") else data.get(c)
+            for c in cols
+        ] + [music_id]
         with self._connect() as conn:
             conn.execute(
                 f"UPDATE sheet_music SET {set_clause} WHERE id=?", values

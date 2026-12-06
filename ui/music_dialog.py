@@ -3,6 +3,7 @@ ui/music_dialog.py - Add / Edit sheet music dialog
 """
 
 import os
+import re
 import threading
 import tkinter as tk
 import ttkbootstrap as ttk
@@ -10,6 +11,7 @@ from ttkbootstrap.constants import *
 from ttkbootstrap.dialogs import Messagebox
 from tkinter import filedialog
 from ui.theme import muted_fg, file_selected_fg
+from ui.music_selection import toggle_listbox_selection
 
 
 GENRE_OPTIONS = [
@@ -80,6 +82,19 @@ class MusicDialog(ttk.Toplevel):
         self.lift()
 
         self._vars = {}
+        self._signature_unconfirmed = {
+            "key_signature": tk.BooleanVar(value=False),
+            "time_signature": tk.BooleanVar(value=False),
+        }
+        self._signature_confirmation_text = {
+            field: tk.StringVar()
+            for field in self._signature_unconfirmed
+        }
+        for field, var in self._signature_unconfirmed.items():
+            var.trace_add(
+                "write",
+                lambda *_args, field=field: self._sync_signature_confirmation_text(field))
+            self._sync_signature_confirmation_text(field)
         self._build()
 
         if music_id:
@@ -194,8 +209,10 @@ class MusicDialog(ttk.Toplevel):
 
             row3 = ttk.Frame(cls)
             row3.pack(fill=X, pady=2)
-            self._field(row3, "Key Signature(s)  (e.g. Bb Major, G Minor)", "key_signature",
-                        widget="entry", side=LEFT, width=32)
+            self._signature_field(
+                row3, "Key Signature(s)", "key_signature",
+                KEY_SIGNATURE_OPTIONS)
+            self._signature_confirmation_row(cls, "key_signature")
         else:
             row2 = ttk.Frame(cls)
             row2.pack(fill=X, pady=2)
@@ -208,10 +225,17 @@ class MusicDialog(ttk.Toplevel):
 
             row3 = ttk.Frame(cls)
             row3.pack(fill=X, pady=2)
-            self._field(row3, "Key Signature(s)  (e.g. Bb Major, G Minor)", "key_signature",
-                        widget="entry", side=LEFT, width=32)
-            self._field(row3, "Time Signature", "time_signature", widget="combobox",
-                        options=TIME_SIGNATURE_OPTIONS, side=LEFT, width=10)
+            self._signature_field(
+                row3, "Key Signature(s)", "key_signature",
+                KEY_SIGNATURE_OPTIONS)
+            self._signature_confirmation_row(cls, "key_signature")
+
+            row4 = ttk.Frame(cls)
+            row4.pack(fill=X, pady=2)
+            self._signature_field(
+                row4, "Time Signature(s)", "time_signature",
+                TIME_SIGNATURE_OPTIONS)
+            self._signature_confirmation_row(cls, "time_signature")
 
             # Crossover: a band or orchestra library can hold sung pieces
             # (Vocal Jazz, a combined Band/Choir number).  The voicing
@@ -281,6 +305,155 @@ class MusicDialog(ttk.Toplevel):
             w = ttk.Entry(f, textvariable=var, width=width)
             w.pack(anchor=W)
         return w
+
+    def _signature_confirmation_row(self, parent, field):
+        row = ttk.Frame(parent)
+        row.pack(fill=X, pady=(0, 2))
+        self._vars[field].trace_add(
+            "write",
+            lambda *_args, field=field: self._sync_signature_confirmation_text(field))
+        ttk.Checkbutton(
+            row,
+            textvariable=self._signature_confirmation_text[field],
+            variable=self._signature_unconfirmed[field],
+            bootstyle=WARNING,
+        ).pack(side=LEFT, padx=6)
+
+    def _signature_field(self, parent, label, field, options):
+        frame = ttk.Frame(parent)
+        frame.pack(side=LEFT, padx=6, pady=1)
+        ttk.Label(frame, text=label, font=("Segoe UI", 8)).pack(anchor=W)
+        value = tk.StringVar()
+        self._vars[field] = value
+        button = ttk.Button(
+            frame, text="Choose...", bootstyle=(PRIMARY, OUTLINE),
+            command=lambda f=field: self._open_signature_picker(f),
+        )
+        button.pack(anchor=W)
+        self._signature_fields = getattr(self, "_signature_fields", {})
+        self._signature_fields[field] = {
+            "button": button,
+            "options": list(options),
+        }
+        value.trace_add(
+            "write", lambda *_args, f=field: self._update_signature_button(f))
+        self._update_signature_button(field)
+
+    @staticmethod
+    def _split_signature_values(value):
+        return [part.strip() for part in re.split(r"[,;\n|]+", value or "")
+                if part.strip()]
+
+    def _update_signature_button(self, field):
+        data = self._signature_fields.get(field)
+        if not data:
+            return
+        values = self._split_signature_values(self._vars[field].get())
+        if not values:
+            text = "Choose... ▼"
+        elif len(values) == 1:
+            text = values[0] + " ▼"
+        else:
+            text = f"{len(values)} selected ▼"
+        data["button"].config(text=text)
+
+    def _open_signature_picker(self, field):
+        values = self._signature_fields[field]["options"]
+        selected = self._split_signature_values(self._vars[field].get())
+        options = list(dict.fromkeys([*values, *selected]))
+        popup = ttk.Toplevel(master=self)
+        popup.title("Choose " + ("key signatures" if field == "key_signature"
+                                 else "time signatures"))
+        popup.transient(self)
+        popup.grab_set()
+        popup.resizable(False, False)
+        ttk.Label(
+            popup, text="Ctrl+click to select multiple values.",
+            foreground=muted_fg(),
+        ).pack(anchor=W, padx=10, pady=(10, 4))
+
+        list_frame = ttk.Frame(popup)
+        list_frame.pack(fill=BOTH, expand=True, padx=10)
+        listbox = tk.Listbox(
+            list_frame, selectmode=tk.EXTENDED, exportselection=False,
+            height=min(12, max(4, len(options))),
+            width=max(18, min(32, max(map(len, options), default=12) + 2)),
+        )
+        scrollbar = ttk.Scrollbar(
+            list_frame, orient=VERTICAL, command=listbox.yview)
+        listbox.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side=RIGHT, fill=Y)
+        listbox.pack(side=LEFT, fill=BOTH, expand=True)
+        for index, option in enumerate(options):
+            listbox.insert(END, option)
+            if option in selected:
+                listbox.selection_set(index)
+
+        listbox.bind(
+            "<Control-Button-1>",
+            lambda event: toggle_listbox_selection(event, listbox))
+
+        custom = ttk.Frame(popup)
+        custom.pack(fill=X, padx=10, pady=(8, 0))
+        custom_value = tk.StringVar()
+        custom_entry = ttk.Entry(custom, textvariable=custom_value)
+        custom_entry.pack(side=LEFT, fill=X, expand=True)
+
+        def add_custom_value():
+            new_values = self._split_signature_values(custom_value.get())
+            for new_value in new_values:
+                if new_value not in options:
+                    options.append(new_value)
+                    listbox.insert(END, new_value)
+                index = options.index(new_value)
+                listbox.selection_set(index)
+                listbox.see(index)
+            custom_value.set("")
+
+        custom_entry.bind("<Return>", lambda _event: (add_custom_value(), "break")[1])
+        ttk.Button(
+            custom, text="Add", bootstyle=(SECONDARY, OUTLINE),
+            command=add_custom_value,
+        ).pack(side=LEFT, padx=(4, 0))
+        ttk.Label(
+            popup, text="Add a custom value above; separate multiple values with commas.",
+            foreground=muted_fg(),
+        ).pack(anchor=W, padx=10, pady=(4, 0))
+
+        buttons = ttk.Frame(popup)
+        buttons.pack(fill=X, padx=10, pady=10)
+
+        def save_selection():
+            add_custom_value()
+            chosen = [options[index] for index in listbox.curselection()]
+            self._vars[field].set(", ".join(chosen))
+            popup.destroy()
+
+        ttk.Button(
+            buttons, text="Clear", bootstyle=(SECONDARY, OUTLINE),
+            command=lambda: listbox.selection_clear(0, END),
+        ).pack(side=LEFT)
+        ttk.Button(
+            buttons, text="Cancel", bootstyle=(SECONDARY, OUTLINE),
+            command=popup.destroy,
+        ).pack(side=RIGHT, padx=(4, 0))
+        ttk.Button(
+            buttons, text="Done", bootstyle=PRIMARY,
+            command=save_selection,
+        ).pack(side=RIGHT)
+        popup.bind("<Escape>", lambda _event: popup.destroy())
+        popup.bind("<Return>", lambda _event: save_selection())
+        listbox.focus_set()
+
+    def _sync_signature_confirmation_text(self, field):
+        value = self._vars.get(field)
+        if value is not None and not value.get().strip():
+            text = "No signature entered"
+        elif self._signature_unconfirmed[field].get():
+            text = "Not yet confirmed (AI/import)"
+        else:
+            text = "Confirmed by user"
+        self._signature_confirmation_text[field].set(text)
 
     _VOCAL_ENSEMBLES = {"choir", "vocal jazz", "band/choir/orchestra"}
 
@@ -364,6 +537,9 @@ class MusicDialog(ttk.Toplevel):
         for key, var in self._vars.items():
             val = row[key] if key in row.keys() else None
             var.set("" if val is None else str(val))
+        for field, var in self._signature_unconfirmed.items():
+            flag = f"{field}_unconfirmed"
+            var.set(bool(row[flag]) if flag in row.keys() else False)
 
         notes = row["notes"] or ""
         self._notes_text.delete("1.0", "end")
@@ -380,6 +556,9 @@ class MusicDialog(ttk.Toplevel):
             val = data.get(key, "")
             if val:
                 var.set(str(val).strip())
+        for field, var in self._signature_unconfirmed.items():
+            if data.get(field):
+                var.set(bool(data.get(f"{field}_unconfirmed", True)))
         notes = data.get("notes", "")
         if notes:
             self._notes_text.delete("1.0", "end")
@@ -388,6 +567,10 @@ class MusicDialog(ttk.Toplevel):
     def _collect_data(self) -> dict:
         data = {k: v.get().strip() for k, v in self._vars.items()}
         data["notes"] = self._notes_text.get("1.0", "end").strip()
+        data.update({
+            f"{field}_unconfirmed": int(var.get())
+            for field, var in self._signature_unconfirmed.items()
+        })
 
         # Type coercions
         try:
@@ -496,6 +679,8 @@ class MusicDialog(ttk.Toplevel):
                 val = str(enriched.get(enrich_key) or "").strip()
                 if val and form_key in self._vars:
                     self._vars[form_key].set(val)
+                    if form_key in self._signature_unconfirmed:
+                        self._signature_unconfirmed[form_key].set(True)
         else:
             for form_key, enrich_key in [
                 ("genre",           "genre"),
@@ -507,6 +692,8 @@ class MusicDialog(ttk.Toplevel):
                 val = str(enriched.get(enrich_key) or "").strip()
                 if val:
                     self._vars[form_key].set(val)
+                    if form_key in self._signature_unconfirmed:
+                        self._signature_unconfirmed[form_key].set(True)
 
         notes = str(enriched.get("comments") or enriched.get("notes") or "").strip()
         if notes:

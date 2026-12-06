@@ -284,6 +284,38 @@ class SeatingChartView(ttk.Frame):
         btn(g, "✨ Optimize", self._optimize, (SUCCESS, OUTLINE))
         btn(g, "⇄ Rows / Arcs", self._toggle_view)
         btn(g, "⇅ Flip Front", self._toggle_flip)
+        from colorsys import hsv_to_rgb
+        from math import atan2, pi
+        from PIL import Image, ImageDraw, ImageTk
+        icon_size = 24
+        scale = 4
+        wheel = Image.new("RGBA", (icon_size * scale, icon_size * scale),
+                          (0, 0, 0, 0))
+        pixels = wheel.load()
+        center = (wheel.width - 1) / 2
+        radius = center - scale
+        for py in range(wheel.height):
+            for px in range(wheel.width):
+                dx, dy = px - center, py - center
+                distance = (dx * dx + dy * dy) ** 0.5
+                if distance <= radius:
+                    hue = (0.5 - atan2(dy, dx) / (2 * pi)) % 1.0
+                    saturation = min(1.0, distance / (radius * 0.55))
+                    red, green, blue = hsv_to_rgb(hue, saturation, 1.0)
+                    pixels[px, py] = (int(red * 255), int(green * 255),
+                                      int(blue * 255), 255)
+        draw = ImageDraw.Draw(wheel)
+        draw.ellipse((scale, scale, wheel.width - scale - 1,
+                      wheel.height - scale - 1),
+                     outline="#555555", width=scale)
+        wheel = wheel.resize((icon_size, icon_size), Image.LANCZOS)
+        self._colors_icon = ImageTk.PhotoImage(wheel, master=self)
+        self._colors_btn = ttk.Button(
+            g, image=self._colors_icon, bootstyle=(INFO, OUTLINE),
+            command=self._show_colors, padding=(5, 4))
+        self._colors_btn.pack(side=LEFT, padx=1)
+        from ttkbootstrap.widgets import ToolTip
+        ToolTip(self._colors_btn, text="Colors: choose row, section, or none")
 
         # ── Students ──  (these three were inside a "Set Up" window)
         g = self._group("Students")
@@ -1371,7 +1403,7 @@ class SeatingChartView(ttk.Frame):
         # unaffected.
         ox = max(0, (cw - img.width) // 2)
         self._draw_overlays()
-        # The + signs hang off the ends of the rows, outside the picture.
+        # The row controls hang off the ends, outside the picture.
         bx0, by0, bx1, by1 = self._canvas.bbox("all") or (0, 0, 0, 0)
         x_lo, x_hi = min(-ox, bx0 - 4), max(img.width + ox, bx1 + 4)
         y_lo, y_hi = min(0, by0 - 4), max(img.height, by1 + 4)
@@ -1391,7 +1423,7 @@ class SeatingChartView(ttk.Frame):
     # ───────────────────────────────────────── drawn over the picture ───
     # Screen only: none of this is in the image that Copy and Save produce.
 
-    _EDGE_ROOM = 30          # space kept beside the chart for the + signs
+    _EDGE_ROOM = 38          # space kept beside the chart for the row controls
 
     def _seat_center(self, key):
         x0, y0, x1, y1 = self._seat_boxes[key]
@@ -1421,17 +1453,30 @@ class SeatingChartView(ttk.Frame):
                 reach = (abs(ux) * (x1 - x0) / 2 + abs(uy) * (y1 - y0) / 2
                          + rad + 5)
                 bx, by = cx + ux * reach, cy + uy * reach
-                tag = "plus_%d_%s" % (r, end)
-                c.create_oval(bx - rad, by - rad, bx + rad, by + rad,
-                              fill="#e8f5e9", outline="#2e7d32", width=1,
-                              tags=("ovl_btn", tag))
-                c.create_text(bx, by - 1, text="+", fill="#2e7d32",
-                              font=("Segoe UI", max(7, int(11 * z)), "bold"),
-                              tags=("ovl_btn", tag))
-                c.tag_bind(tag, "<Button-1>",
-                           lambda e, r=r, end=end: self._add_chair(r, end))
-                c.tag_bind(tag, "<Enter>", lambda e: c.config(cursor="hand2"))
-                c.tag_bind(tag, "<Leave>", lambda e: c.config(cursor=""))
+                seat_col = 0 if end == "first" else n - 1
+                for sign, offset, fill, ink in (
+                    ("+", -(rad + 2), "#e8f5e9", "#2e7d32"),
+                    ("−", rad + 2, "#ffebee", "#c62828"),
+                ):
+                    cx, cy = bx, by + offset
+                    tag = "%s_%d_%s" % (
+                        "plus" if sign == "+" else "minus", r, end)
+                    c.create_oval(cx - rad, cy - rad, cx + rad, cy + rad,
+                                  fill=fill, outline=ink, width=1,
+                                  tags=("ovl_btn", tag))
+                    c.create_text(cx, cy - 1, text=sign, fill=ink,
+                                  font=("Segoe UI", max(7, int(11 * z)), "bold"),
+                                  tags=("ovl_btn", tag))
+                    if sign == "+":
+                        c.tag_bind(
+                            tag, "<Button-1>",
+                            lambda e, r=r, end=end: self._add_chair(r, end))
+                    else:
+                        c.tag_bind(
+                            tag, "<Button-1>",
+                            lambda e, key=(r, seat_col): self._remove_chair(key))
+                    c.tag_bind(tag, "<Enter>", lambda e: c.config(cursor="hand2"))
+                    c.tag_bind(tag, "<Leave>", lambda e: c.config(cursor=""))
         self._flagged = {}
         if self._flags_on:
             for p in self._problems():
@@ -1594,8 +1639,8 @@ class SeatingChartView(ttk.Frame):
             more = "…" if len(unseated) > 8 else ""
             warns.append(f"⚠ {len(unseated)} students don't fit the "
                          f"current rows and are waiting under Not Seated — "
-                         f"click Optimize Seats, or add chairs with the + "
-                         f"at the end of a row ({who}{more}).")
+                         f"click Optimize Seats, or change row capacity with "
+                         f"the +/− controls ({who}{more}).")
         if self._flags_on:
             n_flag = len(self._flagged)
             warns.append(f"🚩 {n_flag} flagged — point at a flag to see why."
@@ -1880,10 +1925,15 @@ class SeatingChartView(ttk.Frame):
 
     def _remove_chair(self, key):
         r, c = key
-        if not isinstance(r, int) or self._seat_get(key) or len(self._rows[r]) <= 1:
+        if (not isinstance(r, int) or not 0 <= r < len(self._rows)
+                or not 0 <= c < len(self._rows[r]) or len(self._rows[r]) <= 1):
             return
         self._checkpoint()
+        self._press = None
+        occupant = self._rows[r][c]
         del self._rows[r][c]
+        if occupant and not occupant.get("reserved"):
+            self._bank.append(occupant)
         self._write_caps()
         self._swap_first = None
         self._dirty = True
@@ -1902,6 +1952,36 @@ class SeatingChartView(ttk.Frame):
         self._remember_layout()
         self._swap_first = None
         self._render()
+
+    def _show_colors(self):
+        menu = tk.Menu(self._colors_btn, tearoff=0)
+        mode = tk.StringVar(value=self._cfg.get("color_mode", "none"))
+        self._color_menu_mode = mode
+        for label, value in (("By row", "row"),
+                             ("By section", "section"),
+                             ("None", "none")):
+            menu.add_radiobutton(
+                label=label, variable=mode, value=value,
+                command=lambda selected=value: self._set_color_mode(selected))
+        self._colors_menu = menu
+        menu.tk_popup(self._colors_btn.winfo_rootx(),
+                      self._colors_btn.winfo_rooty()
+                      + self._colors_btn.winfo_height())
+        menu.grab_release()
+
+    @_undoable
+    def _set_color_mode(self, mode):
+        if mode not in ("row", "section", "none"):
+            return
+        if mode == self._cfg.get("color_mode", "none"):
+            return
+        keep = self._layout_ids() if self._has_arrangement() else None
+        self._cfg["color_mode"] = mode
+        self._remember_layout()
+        if keep is None:
+            self._regenerate()
+        else:
+            self._regenerate(from_layout=keep)
 
     def _on_canvas_menu(self, event):
         seat = self._seat_at(self._canvas.canvasx(event.x),

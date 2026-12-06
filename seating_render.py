@@ -264,7 +264,6 @@ def render_rows(rows, row_caps, palette_on=True, palette=None,
                       fill="#555555")
             y += cap_h
         color = sp["color"]
-        txt_on = _text_on(color)
         cap = sp["cap"]
         cells = sp["cells"]
         key = sp["key"]
@@ -274,11 +273,17 @@ def render_rows(rows, row_caps, palette_on=True, palette=None,
         offset = sp.get("offset", 0)
         x = pad
         for c in order:
-            draw.rectangle([x, y, x + cell_w, y + num_h], fill=color, outline=grid)
+            seat = sp["cells"][c] if c < len(sp["cells"]) else None
+            number_color = color
+            raw_inst = (seat.get("instrument") or "") if seat else ""
+            if color_mode == "section" and seat and not seat.get("reserved") and raw_inst:
+                number_color = sc.section_color(raw_inst)
+            draw.rectangle([x, y, x + cell_w, y + num_h],
+                           fill=number_color, outline=grid)
             num = str(c + 1)
             nw, nh = _text_size(draw, num, font_b)
             draw.text((x + (cell_w - nw) / 2, y + (num_h - nh) / 2), num,
-                      font=font_b, fill=txt_on)
+                      font=font_b, fill=_text_on(number_color))
             x += cell_w
         x = pad
         ny = y + num_h
@@ -290,11 +295,6 @@ def render_rows(rows, row_caps, palette_on=True, palette=None,
             inst = _inst_label(seat)
             if reserved:
                 cell_bg, nm_fill, inst_fill = "#e6ded0", "#8a7a55", "#8a7a55"
-            elif color_mode == "section" and seat and raw_inst:
-                cell_bg = sc.section_color(raw_inst)
-                on = _text_on(cell_bg)
-                nm_fill = on
-                inst_fill = on
             else:
                 cell_bg, nm_fill, inst_fill = "#ffffff", "#000000", "#555555"
             draw.rectangle([x, ny, x + cell_w, ny + name_h], fill=cell_bg, outline=grid)
@@ -377,6 +377,7 @@ def render_arcs(rows, row_caps, palette_on=True, palette=None,
     d0 = ImageDraw.Draw(scratch)
     fs_i = int(fs * 0.78)
     font = _calibri(fs)
+    font_b = _calibri(fs, bold=True)
     font_i = _calibri(fs_i)
     font_lbl = _calibri(int(fs * 1.15), bold=True)
 
@@ -387,7 +388,8 @@ def render_arcs(rows, row_caps, palette_on=True, palette=None,
         all_insts = [_inst_label(x) for row in rows for x in row if x] + ["Ww"]
         seat_w = max(seat_w, max(_text_size(d0, i, font_i)[0] for i in all_insts) + int(14 * s))
     seat_w = max(seat_w, int(64 * s))
-    seat_h = int(fs * 2.6) if show_instrument else int(fs * 1.9)
+    num_h = int(fs * 0.85)
+    seat_h = int(fs * 3.0) if show_instrument else int(fs * 2.4)
 
     n_rows = len(rows)
     caps = [sc.row_capacity(row_caps, r) for r in range(n_rows)]
@@ -460,40 +462,55 @@ def render_arcs(rows, row_caps, palette_on=True, palette=None,
             reserved = bool(seat and seat.get("reserved"))
             raw_inst = (seat.get("instrument") or "") if seat else ""
             if reserved:
-                fill = "#e6ded0"
+                number_color = "#e6ded0"
             elif color_mode == "section" and seat and raw_inst:
-                fill = sc.section_color(raw_inst)
-            elif seat:
-                fill = color
+                number_color = sc.section_color(raw_inst)
+            elif color_mode == "row":
+                number_color = color
             else:
-                fill = "#ffffff"
-            txt_on = _text_on(fill)
-            draw.rounded_rectangle([x0, y0, x1, y1], radius=int(8 * s),
-                                   fill=fill, outline=grid, width=max(1, s))
+                number_color = NO_COLOR
+            body_color = "#e6ded0" if reserved else "#ffffff"
+            radius = int(8 * s)
+            draw.rounded_rectangle([x0, y0, x1, y1], radius=radius,
+                                   fill=body_color, outline=grid, width=max(1, s))
+            draw.rounded_rectangle([x0, y0, x1, y0 + num_h], radius=radius,
+                                   fill=number_color)
+            draw.rectangle([x0, y0 + radius, x1, y0 + num_h],
+                           fill=number_color)
+            draw.rounded_rectangle([x0, y0, x1, y1], radius=radius,
+                                   outline=grid, width=max(1, s))
+            number = str(c + 1)
+            nw, nh = _text_size(draw, number, font_b)
+            draw.text((sx - nw / 2, y0 + (num_h - nh) / 2), number,
+                      font=font_b, fill=_text_on(number_color))
             if reserved:
                 rl = "reserved"
                 rw, rh = _text_size(draw, rl, font_i)
-                draw.text((sx - rw / 2, sy - rh / 2), rl, font=font_i, fill="#8a7a55")
+                body_center = (y0 + num_h + y1) / 2
+                draw.text((sx - rw / 2, body_center - rh / 2), rl,
+                          font=font_i, fill="#8a7a55")
                 seat_boxes[(r, c)] = (int(x0 // s), int(y0 // s), int(x1 // s), int(y1 // s))
                 continue
             nm = _name_of(seat)
             inst = _inst_label(seat)
+            body_center = (y0 + num_h + y1) / 2
             if nm and show_instrument and inst:
                 tw, th = _text_size(draw, nm, font)
                 iw, ih = _text_size(draw, inst, font_i)
                 block = th + int(fs_i * 0.25) + ih
-                top = sy - block / 2
-                draw.text((sx - tw / 2, top), nm, font=font, fill=txt_on)
-                draw.text((sx - iw / 2, top + th + int(fs_i * 0.25)), inst, font=font_i, fill=txt_on)
+                top = body_center - block / 2
+                draw.text((sx - tw / 2, top), nm, font=font, fill="#000000")
+                draw.text((sx - iw / 2, top + th + int(fs_i * 0.25)), inst,
+                          font=font_i, fill="#555555")
             elif nm:
                 tw, th = _text_size(draw, nm, font)
-                draw.text((sx - tw / 2, sy - th / 2), nm, font=font, fill=txt_on)
+                draw.text((sx - tw / 2, body_center - th / 2), nm,
+                          font=font, fill="#000000")
             seat_boxes[(r, c)] = (int(x0 // s), int(y0 // s), int(x1 // s), int(y1 // s))
 
     # Percussion: a straight row across the far (back) side.
     if perc:
-        pcolor = PERC_COLOR if palette_on else NO_COLOR
-        ptxt = _text_on(pcolor)
+        pcolor = PERC_COLOR if color_mode == "row" else NO_COLOR
         cap_font = _calibri(int(fs * 1.0), bold=True)
         cw, _ = _text_size(draw, "Percussion", cap_font)
         # Extra lines stack AWAY from the band, so line 1 stays nearest the
@@ -511,13 +528,31 @@ def render_arcs(rows, row_caps, palette_on=True, palette=None,
             for c, seat in enumerate(line):
                 x0, y0 = px + c * seat_w, py - seat_h / 2
                 x1, y1 = x0 + seat_w, py + seat_h / 2
+                raw_inst = (seat.get("instrument") or "") if seat else ""
+                if color_mode == "section" and seat and raw_inst:
+                    number_color = sc.section_color(raw_inst)
+                elif color_mode == "row":
+                    number_color = pcolor
+                else:
+                    number_color = NO_COLOR
+                body_color = "#ffffff"
                 draw.rounded_rectangle([x0, y0, x1, y1], radius=int(8 * s),
-                                       fill=pcolor, outline=grid, width=max(1, s))
+                                       fill=body_color, outline=grid, width=max(1, s))
+                draw.rounded_rectangle([x0, y0, x1, y0 + num_h],
+                                       radius=int(8 * s), fill=number_color)
+                draw.rectangle([x0, y0 + int(8 * s), x1, y0 + num_h],
+                               fill=number_color)
+                number = str(start + c + 1)
+                nw, nh = _text_size(draw, number, font_b)
+                draw.text((x0 + seat_w / 2 - nw / 2, y0 + (num_h - nh) / 2),
+                          number, font=font_b, fill=_text_on(number_color))
                 nm = _name_of(seat)
                 if nm:
                     tw, th = _text_size(draw, nm, font)
-                    draw.text((x0 + seat_w / 2 - tw / 2, py - th / 2), nm,
-                              font=font, fill=ptxt)
+                    body_center = (y0 + num_h + y1) / 2
+                    draw.text((x0 + seat_w / 2 - tw / 2,
+                               body_center - th / 2), nm,
+                              font=font, fill="#000000")
                 seat_boxes[("P", start + c)] = (int(x0 // s), int(y0 // s),
                                                 int(x1 // s), int(y1 // s))
             start += len(line)

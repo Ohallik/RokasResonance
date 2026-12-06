@@ -24,7 +24,8 @@ def _absorb_legacy_music_db(main_db, path):
     cols = ["title", "composer", "arranger", "genre", "ensemble_type",
             "difficulty", "file_path", "file_type", "num_pages", "notes",
             "key_signature", "time_signature", "location", "publisher",
-            "source_file", "voicing", "language", "accompaniment"]
+            "source_file", "voicing", "language", "accompaniment",
+            "key_signature_unconfirmed", "time_signature_unconfirmed"]
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     try:
@@ -48,7 +49,12 @@ def _absorb_legacy_music_db(main_db, path):
                    (r["composer"] or "").strip().lower())
             if not key[0] or key in existing:
                 continue
-            main_db.add_sheet_music({c: (r[c] if c in keys else None) for c in cols})
+            data = {c: (r[c] if c in keys else None) for c in cols}
+            if data.get("key_signature_unconfirmed") is None:
+                data["key_signature_unconfirmed"] = bool(data.get("key_signature"))
+            if data.get("time_signature_unconfirmed") is None:
+                data["time_signature_unconfirmed"] = bool(data.get("time_signature"))
+            main_db.add_sheet_music(data)
             existing.add(key)
 
     # Retire the file rather than deleting it, so the rows stay recoverable.

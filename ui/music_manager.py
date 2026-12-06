@@ -4,6 +4,7 @@ ui/music_manager.py - Sheet music management screen with OMR processing
 
 import os
 import json
+import re
 import shutil
 import threading
 import tkinter as tk
@@ -14,6 +15,8 @@ from tkinter import filedialog, messagebox
 from datetime import datetime
 from ui.theme import muted_fg, fs, bind_copy_menu
 from ui.theme import WrapBar
+from ui.music_selection import toggle_listbox_selection
+from ui.music_dialog import KEY_SIGNATURE_OPTIONS, TIME_SIGNATURE_OPTIONS
 
 def _display_title(t: str) -> str:
     """Library-catalog style: move a leading article to the end.
@@ -131,7 +134,7 @@ class _WorksCatalogAdapter:
 
     def _row_to_dict(self, row) -> dict:
         d = dict(row)
-        d["difficulty"] = d.get("grade") or ""
+        d["difficulty"] = d.get("grade") or d.get("grade_numeric") or ""
         d.setdefault("file_path", "")
         d.setdefault("file_type", "")
         d.setdefault("source_file", "")
@@ -139,34 +142,100 @@ class _WorksCatalogAdapter:
         d.setdefault("last_played", "")
         d.setdefault("is_active", 1)
         d.setdefault("notes", d.get("description") or "")
+        d.setdefault("key_signature_unconfirmed", bool(d.get("key_signature")))
+        d.setdefault("time_signature_unconfirmed", bool(d.get("time_signature")))
         return d
 
     def search_sheet_music(self, search="", genre="", location="", voicing="",
-                           order_col="title", order_asc=True, limit=200, offset=0):
+                           genres=(), ensembles=(), difficulties=(), locations=(),
+                           publishers=(), voicings=(), key_signatures=(),
+                           time_signatures=(), order_col="title",
+                           order_asc=True, limit=200, offset=0, site_id=None):
         params = []
         where_parts = []
 
-        if search:
-            tok = f"%{search}%"
-            where_parts.append(
-                "(title LIKE ? OR composer LIKE ? OR arranger LIKE ? "
-                "OR genre LIKE ? OR ensemble_type LIKE ? "
-                "OR key_signature LIKE ? OR COALESCE(voicing,'') LIKE ?)"
-            )
-            params.extend([tok] * 7)
+        with self._connect() as conn:
+            columns = {
+                row[1] for row in conn.execute("PRAGMA table_info(works)").fetchall()
+            }
 
-        if genre:
-            where_parts.append("genre=?")
-            params.append(genre)
+            if search:
+                search_columns = [
+                    column for column in (
+                        "title", "composer", "arranger", "genre", "ensemble_type",
+                        "grade", "key_signature", "time_signature", "location",
+                        "voicing", "language", "accompaniment", "publisher",
+                        "notes", "comments", "description", "file_type", "source_file",
+                    ) if column in columns
+                ]
+                for term in search.split():
+                    if search_columns:
+                        where_parts.append("(" + " OR ".join(
+                            f"COALESCE({column},'') LIKE ?" for column in search_columns
+                        ) + ")")
+                        params.extend([f"%{term}%"] * len(search_columns))
 
-        if voicing:
-            # Membership, not equality — one piece may hold several voicings.
-            where_parts.append(
-                "(', ' || REPLACE(REPLACE(COALESCE(voicing,''), ', ', ','), "
-                "',', ', ') || ', ') LIKE ('%, ' || ? || ', %')")
-            params.append(voicing)
+            difficulty_column = "grade" if "grade" in columns else "grade_numeric"
+            for column, values in (
+                ("genre", (genre,) if genre else genres),
+                ("ensemble_type", ensembles),
+                (difficulty_column, difficulties),
+                ("publisher", publishers),
+            ):
+                values = tuple(values or ())
+                if column in columns and values:
+                    placeholders = ",".join("?" for _ in values)
+                    where_parts.append(
+                        f"CAST(COALESCE({column},'') AS TEXT) IN ({placeholders})"
+                    )
+                    params.extend(values)
 
-        # works has no location column — ignore that filter
+            for column, values in (
+                ("key_signature", key_signatures),
+                ("time_signature", time_signatures),
+            ):
+                values = tuple(values or ())
+                if column in columns and values:
+                    membership_parts = []
+                    normalized_column = (
+                        f"LOWER(',' || REPLACE("
+                        f"REPLACE(REPLACE(REPLACE(REPLACE(REPLACE("
+                        f"TRIM(COALESCE({column},'')), char(13), ','), "
+                        f"char(10), ','), ';', ','), '|', ','), ' ,', ','), "
+                        f"', ', ',') || ',')"
+                    )
+                    for value in values:
+                        membership_parts.append(
+                            f"{normalized_column} LIKE ('%,' || LOWER(?) || ',%')"
+                        )
+                        params.append(value.strip())
+                    where_parts.append("(" + " OR ".join(membership_parts) + ")")
+
+            selected_locations = tuple(locations or ())
+            if location:
+                selected_locations += (location,)
+            if selected_locations and "location" in columns:
+                placeholders = ",".join("?" for _ in selected_locations)
+                where_parts.append(f"COALESCE(location,'') IN ({placeholders})")
+                params.extend(selected_locations)
+
+            if site_id and "site_id" in columns:
+                where_parts.append("(site_id = ? OR site_id IS NULL)")
+                params.append(site_id)
+
+            selected_voicings = tuple(voicings or ())
+            if voicing:
+                selected_voicings += (voicing,)
+            if selected_voicings and "voicing" in columns:
+                membership_parts = []
+                for selected_voicing in selected_voicings:
+                    membership_parts.append(
+                        "(', ' || REPLACE(REPLACE(COALESCE(voicing,''), ', ', ','), "
+                        "',', ', ') || ', ') LIKE ('%, ' || ? || ', %')"
+                    )
+                    params.append(selected_voicing)
+                where_parts.append("(" + " OR ".join(membership_parts) + ")")
+
         where_sql = ("WHERE " + " AND ".join(where_parts)) if where_parts else ""
 
         _col_map = {"difficulty": "grade_numeric", "last_played": "title",
@@ -214,6 +283,54 @@ class _WorksCatalogAdapter:
 
     def get_distinct_locations(self) -> list:
         return []
+
+    def get_sheet_music_filter_options(self, mode="band", site_id=None) -> dict:
+        columns_by_facet = {
+            "genre": ("genre",),
+            "ensemble": ("voicing",) if mode == "choir" else ("ensemble_type",),
+            "difficulty": ("grade", "grade_numeric"),
+            "location": ("location",),
+            "publisher": ("publisher",),
+            "key_signature": ("key_signature",),
+            "time_signature": ("time_signature",),
+        }
+        options = {}
+        with self._connect() as conn:
+            columns = {
+                row[1] for row in conn.execute("PRAGMA table_info(works)").fetchall()
+            }
+            for facet, candidates in columns_by_facet.items():
+                column = next((name for name in candidates if name in columns), None)
+                values = []
+                if column:
+                    where_parts = [f"{column} IS NOT NULL", f"{column} != ''"]
+                    params = []
+                    if site_id and "site_id" in columns:
+                        where_parts.append("(site_id = ? OR site_id IS NULL)")
+                        params.append(site_id)
+                    rows = conn.execute(
+                        f"SELECT DISTINCT {column} FROM works WHERE "
+                        + " AND ".join(where_parts)
+                        + f" ORDER BY {column}",
+                        params,
+                    ).fetchall()
+                    values = [str(row[0]).strip() for row in rows if str(row[0]).strip()]
+                if facet == "ensemble" and mode == "choir":
+                    split_values = set()
+                    for value in values:
+                        split_values.update(part.strip() for part in value.split(",") if part.strip())
+                    values = sorted(split_values, key=str.casefold)
+                elif facet in ("key_signature", "time_signature"):
+                    split_values = set()
+                    for value in values:
+                        split_values.update(
+                            part.strip()
+                            for part in re.split(r"[,;\n\r|]+", value)
+                            if part.strip()
+                        )
+                    values = sorted(split_values, key=str.casefold)
+                options[facet] = values
+        return options
 
     def get_sheet_music(self, music_id: int):
         with self._connect() as conn:
@@ -271,16 +388,14 @@ class MusicManager(ttk.Frame):
         self._page_size = 200
         self._total_count = 0
         self._search_var = tk.StringVar()
-        self._filter_genre = tk.StringVar(value="All")
-        self._filter_voicing = tk.StringVar(value="All")
-        self._filter_location = tk.StringVar(value="All")
+        self._filter_options = {}
+        self._filter_selections = {}
         self._col_vars = {
             c: tk.BooleanVar(value=(c not in self._col_hidden_def))
             for c in self._treeview_cols
         }
         self._col_popup = None
         self._chat_window = None
-        self._search_debounce_id = None
         self._detail_debounce_id = None
 
         self._markup_prompted = False
@@ -416,36 +531,12 @@ class MusicManager(ttk.Frame):
         filter_bar = ttk.Frame(self)
         filter_bar.pack(fill=X, padx=8, pady=(4, 2))
 
-        ttk.Label(filter_bar, text="Search:").pack(side=LEFT, padx=(0, 4))
-        search_entry = ttk.Entry(filter_bar, textvariable=self._search_var,
-                                 width=28)
-        search_entry.pack(side=LEFT, padx=(0, 10))
-        self._search_var.trace_add("write", lambda *_: self._debounce_search())
-
-        if self.mode == "choir":
-            ttk.Label(filter_bar, text="Voicing:").pack(side=LEFT, padx=(0, 4))
-            self._voicing_combo = ttk.Combobox(
-                filter_bar, textvariable=self._filter_voicing,
-                state="readonly", width=10
-            )
-            self._voicing_combo.pack(side=LEFT, padx=(0, 10))
-            self._filter_voicing.trace_add("write", lambda *_: self._apply_filters())
-        else:
-            ttk.Label(filter_bar, text="Genre:").pack(side=LEFT, padx=(0, 4))
-            self._genre_combo = ttk.Combobox(
-                filter_bar, textvariable=self._filter_genre,
-                state="readonly", width=14
-            )
-            self._genre_combo.pack(side=LEFT, padx=(0, 10))
-            self._filter_genre.trace_add("write", lambda *_: self._apply_filters())
-
-        ttk.Label(filter_bar, text="Location:").pack(side=LEFT, padx=(0, 4))
-        self._location_combo = ttk.Combobox(
-            filter_bar, textvariable=self._filter_location,
-            state="readonly", width=18
+        self._filter_btn = ttk.Button(
+            filter_bar, text="Search/Filter",
+            bootstyle=(PRIMARY, OUTLINE),
+            command=self._show_filter_dialog,
         )
-        self._location_combo.pack(side=LEFT, padx=(0, 10))
-        self._filter_location.trace_add("write", lambda *_: self._apply_filters())
+        self._filter_btn.pack(side=LEFT, padx=(0, 4), pady=2)
 
         self._col_btn = ttk.Button(
             filter_bar, text="Columns \u25bc",
@@ -853,42 +944,287 @@ class MusicManager(ttk.Frame):
     # ───────────────────────────────────────────────────── Data Loading ────
 
     def refresh(self):
-        """Reload filter dropdowns and current page from DB (preserves page/filters)."""
-        if self.mode == "choir":
-            self._update_voicing_filter()
-        else:
-            self._update_genre_filter()
-        self._update_location_filter()
+        """Reload available filter values and the current page."""
+        self._update_filter_options()
         self._load_page()
         if self._selected_id:
             self._restore_selection()
 
-    def _update_genre_filter(self):
-        genres = self.db.get_distinct_genres()
-        self._genre_combo["values"] = ["All"] + genres
-        if self._filter_genre.get() not in ["All"] + genres:
-            self._filter_genre.set("All")
+    def _update_filter_options(self):
+        self._filter_options = self.db.get_sheet_music_filter_options(
+            mode=self.mode, site_id=self.site_id
+        )
+        for facet, selected in list(self._filter_selections.items()):
+            available = set(self._filter_options.get(facet, ()))
+            retained = [value for value in selected if value in available]
+            if retained:
+                self._filter_selections[facet] = retained
+            else:
+                self._filter_selections.pop(facet, None)
+        self._update_filter_button()
 
-    def _update_voicing_filter(self):
-        voicings = self.db.get_distinct_voicings()
-        self._voicing_combo["values"] = ["All"] + voicings
-        if self._filter_voicing.get() not in ["All"] + voicings:
-            self._filter_voicing.set("All")
+    def _filter_facets(self):
+        return [
+            ("genre", "Genre"),
+            ("ensemble", "Voicing" if self.mode == "choir" else "Ensemble"),
+            ("difficulty", "Grade"),
+            ("key_signature", "Key Signature"),
+            ("time_signature", "Time Signature"),
+        ]
 
-    def _update_location_filter(self):
-        locations = self.db.get_distinct_locations()
-        self._location_combo["values"] = ["All"] + locations
-        if self._filter_location.get() not in ["All"] + locations:
-            self._filter_location.set("All")
+    def _ensure_filter_options(self):
+        """Refresh catalog facets and keep the filter usable with sparse data."""
+        self._update_filter_options()
+        for facet, key in (
+            ("genre", "genre"),
+            ("ensemble", "voicing" if self.mode == "choir" else "ensemble_type"),
+            ("difficulty", "difficulty"),
+            ("key_signature", "key_signature"),
+            ("time_signature", "time_signature"),
+        ):
+            if self._filter_options.get(facet):
+                continue
+            collected = set()
+            for row in self._all_rows:
+                raw = str(row.get(key) or "").strip()
+                if facet in ("key_signature", "time_signature"):
+                    collected.update(
+                        part.strip()
+                        for part in re.split(r"[,;\n\r|]+", raw)
+                        if part.strip()
+                    )
+                elif raw:
+                    collected.add(raw)
+            self._filter_options[facet] = sorted(
+                collected, key=str.casefold)
 
-    def _debounce_search(self):
-        if self._search_debounce_id is not None:
-            self.after_cancel(self._search_debounce_id)
-        self._search_debounce_id = self.after(300, self._apply_filters)
+        if not self._filter_options.get("key_signature"):
+            self._filter_options["key_signature"] = list(KEY_SIGNATURE_OPTIONS)
+        if not self._filter_options.get("time_signature"):
+            self._filter_options["time_signature"] = list(TIME_SIGNATURE_OPTIONS)
+
+    def _update_filter_button(self):
+        count = sum(len(values) for values in self._filter_selections.values())
+        has_search = bool(self._search_var.get().strip())
+        active = count + int(has_search)
+        text = f"Search/Filter ({active})" if active else "Search/Filter"
+        self._filter_btn.config(text=text)
+
+    def _show_filter_dialog(self):
+        self._ensure_filter_options()
+        dlg = ttk.Toplevel(master=self.winfo_toplevel())
+        dlg.title("Filter Sheet Music")
+        dlg.geometry("620x560")
+        dlg.transient(self.winfo_toplevel())
+        dlg.grab_set()
+
+        ttk.Label(
+            dlg,
+            text="Choose one or more values. Values within a category match any; categories match together.",
+            wraplength=570,
+        ).pack(fill=X, padx=16, pady=(14, 8))
+
+        search_row = ttk.Frame(dlg)
+        search_row.pack(fill=X, padx=16, pady=(0, 8))
+        ttk.Label(search_row, text="Search all fields:").pack(
+            side=LEFT, padx=(0, 6))
+        search_var = tk.StringVar(value=self._search_var.get())
+        search_entry = ttk.Entry(search_row, textvariable=search_var)
+        search_entry.pack(side=LEFT, fill=X, expand=True)
+
+        body = ttk.Frame(dlg)
+        body.pack(fill=BOTH, expand=True, padx=12)
+        canvas = tk.Canvas(body, highlightthickness=0)
+        scrollbar = ttk.Scrollbar(body, orient=VERTICAL, command=canvas.yview)
+        canvas.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side=RIGHT, fill=Y)
+        canvas.pack(side=LEFT, fill=BOTH, expand=True)
+        content = ttk.Frame(canvas)
+        window_id = canvas.create_window((0, 0), window=content, anchor=NW)
+        content.bind(
+            "<Configure>",
+            lambda _event: canvas.configure(scrollregion=canvas.bbox("all")),
+        )
+        canvas.bind(
+            "<Configure>",
+            lambda event: canvas.itemconfigure(window_id, width=event.width),
+        )
+
+        variables = {}
+        selected_values = {
+            facet: list(self._filter_selections.get(facet, []))
+            for facet, _label in self._filter_facets()
+        }
+        signature_dropdowns = {}
+        for facet, label in self._filter_facets():
+            group = ttk.LabelFrame(content, text=label)
+            group.pack(fill=X, padx=4, pady=4)
+            values = self._filter_options.get(facet, [])
+            if facet in ("key_signature", "time_signature"):
+                variables[facet] = {}
+                row = ttk.Frame(group)
+                row.pack(fill=X)
+                ttk.Label(
+                    row, text="Ctrl+click to select multiple values.",
+                    foreground=muted_fg(),
+                ).pack(side=LEFT, padx=(0, 8))
+                dropdown = ttk.Button(row, text="", bootstyle=(PRIMARY, OUTLINE))
+                dropdown.pack(side=LEFT)
+                signature_dropdowns[facet] = {
+                    "button": dropdown,
+                    "values": values,
+                    "popup": None,
+                }
+
+                def update_dropdown_text(key=facet):
+                    chosen = selected_values[key]
+                    if not chosen:
+                        text = "Choose... ▼"
+                    elif len(chosen) == 1:
+                        text = chosen[0] + " ▼"
+                    else:
+                        text = f"{len(chosen)} selected ▼"
+                    signature_dropdowns[key]["button"].config(text=text)
+
+                def open_signature_dropdown(key=facet):
+                    dropdown_data = signature_dropdowns[key]
+                    facet_values = dropdown_data["values"]
+                    existing = dropdown_data["popup"]
+                    if existing is not None and existing.winfo_exists():
+                        existing.lift()
+                        return
+
+                    popup = ttk.Toplevel(master=dlg)
+                    popup.overrideredirect(True)
+                    popup.transient(dlg)
+                    dropdown_data["popup"] = popup
+                    button = dropdown_data["button"]
+                    popup.geometry(
+                        f"+{button.winfo_rootx()}+"
+                        f"{button.winfo_rooty() + button.winfo_height()}"
+                    )
+
+                    popup_frame = ttk.Frame(
+                        popup, relief="solid", borderwidth=1, padding=6
+                    )
+                    popup_frame.pack(fill=BOTH, expand=True)
+                    list_frame = ttk.Frame(popup_frame)
+                    list_frame.pack(fill=BOTH, expand=True)
+                    listbox = tk.Listbox(
+                        list_frame,
+                        selectmode=tk.EXTENDED,
+                        exportselection=False,
+                        height=min(12, max(4, len(facet_values))),
+                        width=max(
+                            16, min(30, max(map(len, facet_values), default=12) + 2)
+                        ),
+                    )
+                    list_scrollbar = ttk.Scrollbar(
+                        list_frame, orient=VERTICAL, command=listbox.yview
+                    )
+                    listbox.configure(yscrollcommand=list_scrollbar.set)
+                    list_scrollbar.pack(side=RIGHT, fill=Y)
+                    listbox.pack(side=LEFT, fill=BOTH, expand=True)
+                    for index, value in enumerate(facet_values):
+                        listbox.insert(END, value)
+                        if value in selected_values[key]:
+                            listbox.selection_set(index)
+                    dropdown_data["listbox"] = listbox
+
+                    listbox.bind(
+                        "<Control-Button-1>",
+                        lambda event: toggle_listbox_selection(event, listbox))
+
+                    popup_buttons = ttk.Frame(popup_frame)
+                    popup_buttons.pack(fill=X, pady=(6, 0))
+
+                    def save_dropdown_selection():
+                        selected_values[key] = [
+                            facet_values[index] for index in listbox.curselection()
+                        ]
+                        update_dropdown_text(key)
+                        popup.destroy()
+
+                    ttk.Button(
+                        popup_buttons, text="Clear",
+                        bootstyle=(SECONDARY, OUTLINE),
+                        command=lambda: listbox.selection_clear(0, END),
+                    ).pack(side=LEFT)
+                    ttk.Button(
+                        popup_buttons, text="Done", bootstyle=PRIMARY,
+                        command=save_dropdown_selection,
+                    ).pack(side=RIGHT)
+                    popup.bind("<Escape>", lambda _event: popup.destroy())
+                    popup.bind("<Return>", lambda _event: save_dropdown_selection())
+                    popup.grab_set()
+                    listbox.focus_set()
+
+                dropdown.config(command=open_signature_dropdown)
+                update_dropdown_text()
+                continue
+
+            if not values:
+                ttk.Label(
+                    group, text="No values available in the current library.",
+                    foreground=muted_fg(),
+                ).pack(anchor=W, padx=5, pady=2)
+                continue
+
+            variables[facet] = {}
+            for index, value in enumerate(values):
+                selected = value in self._filter_selections.get(facet, [])
+                variable = tk.BooleanVar(value=selected)
+                variables[facet][value] = variable
+                ttk.Checkbutton(
+                    group, text=value, variable=variable,
+                ).grid(row=index // 3, column=index % 3, sticky=W, padx=5, pady=2)
+
+        buttons = ttk.Frame(dlg)
+        buttons.pack(fill=X, padx=12, pady=12)
+
+        def clear_selections():
+            search_var.set("")
+            for facet_values in variables.values():
+                for variable in facet_values.values():
+                    variable.set(False)
+            for facet in signature_dropdowns:
+                selected_values[facet] = []
+                listbox = signature_dropdowns[facet].get("listbox")
+                if listbox is not None and listbox.winfo_exists():
+                    listbox.selection_clear(0, END)
+                signature_dropdowns[facet]["button"].config(text="Choose... ▼")
+
+        def apply_selections():
+            self._filter_selections = {
+                facet: [value for value, variable in values.items() if variable.get()]
+                for facet, values in variables.items()
+            }
+            self._filter_selections.update({
+                facet: values for facet, values in selected_values.items()
+            })
+            self._filter_selections = {
+                facet: values for facet, values in self._filter_selections.items() if values
+            }
+            self._search_var.set(search_var.get())
+            self._update_filter_button()
+            dlg.destroy()
+            self._apply_filters()
+
+        ttk.Button(
+            buttons, text="Clear all", bootstyle=(SECONDARY, OUTLINE),
+            command=clear_selections,
+        ).pack(side=LEFT)
+        ttk.Button(
+            buttons, text="Cancel", bootstyle=(SECONDARY, OUTLINE),
+            command=dlg.destroy,
+        ).pack(side=RIGHT, padx=(4, 0))
+        ttk.Button(
+            buttons, text="Apply", bootstyle=PRIMARY,
+            command=apply_selections,
+        ).pack(side=RIGHT)
 
     def _apply_filters(self):
-        """Called when search text or filter dropdowns change — resets to page 0."""
-        self._search_debounce_id = None
+        """Apply the current search and checkbox selections from the first page."""
         self._load_page(reset_page=True)
 
     def _load_page(self, reset_page: bool = False):
@@ -896,42 +1232,14 @@ class MusicManager(ttk.Frame):
         if reset_page:
             self._page = 0
 
-        search = self._search_var.get().strip().lower()
-        location_f = self._filter_location.get()
-
-        if self.mode == "choir":
-            voicing_f = self._filter_voicing.get()
-            query_kwargs = dict(
-                search=search,
-                voicing="" if voicing_f == "All" else voicing_f,
-                location="" if location_f == "All" else location_f,
-                order_col=self._sort_col,
-                order_asc=self._sort_asc,
-                limit=self._page_size,
-                offset=self._page * self._page_size,
-            )
-        else:
-            genre_f = self._filter_genre.get()
-            query_kwargs = dict(
-                search=search,
-                genre="" if genre_f == "All" else genre_f,
-                location="" if location_f == "All" else location_f,
-                order_col=self._sort_col,
-                order_asc=self._sort_asc,
-                limit=self._page_size,
-                offset=self._page * self._page_size,
-            )
-
-        query_kwargs["site_id"] = self.site_id
-        rows, total = self.db.search_sheet_music(**query_kwargs)
+        rows, total = self._search_music_page(self._page * self._page_size)
 
         self._total_count = total
         # Clamp page if deletions reduced total below current page
         max_page = max(0, (total - 1) // self._page_size)
         if self._page > max_page:
             self._page = max_page
-            query_kwargs["offset"] = self._page * self._page_size
-            rows, total = self.db.search_sheet_music(**query_kwargs)
+            rows, total = self._search_music_page(self._page * self._page_size)
 
         self._all_rows = rows
         self._populate_tree(rows)
@@ -941,9 +1249,34 @@ class MusicManager(ttk.Frame):
         self._update_pagination()
         self._update_status_label()
 
+    def _search_music_page(self, offset):
+        selected = self._filter_selections
+        return self.db.search_sheet_music(
+            search=self._search_var.get().strip().lower(),
+            genres=selected.get("genre", ()),
+            ensembles=selected.get("ensemble", ()) if self.mode != "choir" else (),
+            difficulties=selected.get("difficulty", ()),
+            locations=selected.get("location", ()),
+            publishers=selected.get("publisher", ()),
+            voicings=selected.get("ensemble", ()) if self.mode == "choir" else (),
+            key_signatures=selected.get("key_signature", ()),
+            time_signatures=selected.get("time_signature", ()),
+            order_col=self._sort_col,
+            order_asc=self._sort_asc,
+            limit=self._page_size,
+            offset=offset,
+            site_id=self.site_id,
+        )
+
     def _populate_tree(self, rows):
         self.tree.delete(*self.tree.get_children())
         for row in rows:
+            key_signature = row.get("key_signature") or ""
+            if row.get("key_signature_unconfirmed") and key_signature:
+                key_signature += " ⚠"
+            time_signature = row.get("time_signature") or ""
+            if row.get("time_signature_unconfirmed") and time_signature:
+                time_signature += " ⚠"
             if self.mode == "choir":
                 values = (
                     _display_title(row.get("title") or ""),
@@ -953,7 +1286,7 @@ class MusicManager(ttk.Frame):
                     row.get("language") or "",
                     row.get("genre") or "",
                     row.get("difficulty") or "",
-                    row.get("key_signature") or "",
+                    key_signature,
                     row.get("location") or "",
                     row.get("last_played") or "",
                     row.get("file_type") or "",
@@ -967,8 +1300,8 @@ class MusicManager(ttk.Frame):
                     row["ensemble_type"] or "",
                     row["genre"] or "",
                     row["difficulty"] or "",
-                    row.get("key_signature") or "",
-                    row.get("time_signature") or "",
+                    key_signature,
+                    time_signature,
                     row.get("location") or "",
                     row.get("last_played") or "",
                     row["file_type"] or "",
@@ -1092,6 +1425,10 @@ class MusicManager(ttk.Frame):
             val = row.get(key, "")
             if val is None:
                 val = ""
+            if key == "key_signature" and row.get("key_signature_unconfirmed") and val:
+                val = f"{val}\n⚠ Unconfirmed — review in Edit"
+            elif key == "time_signature" and row.get("time_signature_unconfirmed") and val:
+                val = f"{val}\n⚠ Unconfirmed — review in Edit"
             lbl.config(text=str(val))
 
         job = self.db.get_latest_omr_job(music_id)
@@ -3335,6 +3672,10 @@ class _FixSuggestionsDialog(ttk.Toplevel):
                             val = s.get(skey)
                             if val:
                                 data[dbkey] = val
+                        if s.get("suggested_key_signature"):
+                            data["key_signature_unconfirmed"] = 1
+                        if s.get("suggested_time_signature"):
+                            data["time_signature_unconfirmed"] = 1
                         self.db.update_sheet_music(s["id"], data)
                         applied += 1
                 elif s["type"] == "missing":

@@ -34,6 +34,25 @@ def _conn():
     return c
 
 
+def _ensure_signature_provenance():
+    with _conn() as conn:
+        columns = {
+            row[1] for row in conn.execute("PRAGMA table_info(sheet_music)")
+        }
+        for field in ("key_signature", "time_signature"):
+            flag = f"{field}_unconfirmed"
+            if flag in columns:
+                continue
+            conn.execute(
+                f"ALTER TABLE sheet_music ADD COLUMN {flag} INTEGER DEFAULT 0"
+            )
+            conn.execute(
+                f"UPDATE sheet_music SET {flag}=1 "
+                f"WHERE TRIM(COALESCE({field},'')) != ''"
+            )
+            columns.add(flag)
+
+
 def get_unenriched(remaining_only: bool = False) -> list[dict]:
     """Return active pieces to enrich.
     remaining_only=True: only pieces without bullet-formatted notes
@@ -45,19 +64,21 @@ def get_unenriched(remaining_only: bool = False) -> list[dict]:
     with _conn() as conn:
         rows = conn.execute(
             "SELECT id, title, composer, arranger, publisher, "
-            "genre, ensemble_type, difficulty, key_signature, time_signature, notes "
+            "genre, ensemble_type, difficulty, key_signature, time_signature, notes, "
+            "key_signature_unconfirmed, time_signature_unconfirmed "
             f"FROM sheet_music WHERE {where} ORDER BY title"
         ).fetchall()
     return [dict(r) for r in rows]
 
 
 def apply_enrichment(music_id: int, updates: dict):
-    """Targeted UPDATE — only the six enrichment fields."""
+    """Targeted UPDATE of enrichment fields and signature verification flags."""
     with _conn() as conn:
         conn.execute(
             "UPDATE sheet_music "
             "SET genre=?, ensemble_type=?, difficulty=?, "
-            "    key_signature=?, time_signature=?, notes=? "
+            "    key_signature=?, time_signature=?, notes=?, "
+            "    key_signature_unconfirmed=?, time_signature_unconfirmed=? "
             "WHERE id=?",
             (
                 updates["genre"],
@@ -66,6 +87,8 @@ def apply_enrichment(music_id: int, updates: dict):
                 updates["key_signature"],
                 updates["time_signature"],
                 updates["notes"],
+                updates["key_signature_unconfirmed"],
+                updates["time_signature_unconfirmed"],
                 music_id,
             ),
         )
@@ -75,6 +98,7 @@ def apply_enrichment(music_id: int, updates: dict):
 def main():
     from ui.music_importer import _enrich_piece   # lazy import after sys.path is set
 
+    _ensure_signature_provenance()
     remaining_only = "--remaining" in sys.argv
     pieces = get_unenriched(remaining_only=remaining_only)
     total  = len(pieces)
@@ -129,6 +153,8 @@ def main():
         difficulty  = _s("difficulty")    or piece["difficulty"]     or ""
         key_sig     = _s("key_signature") or piece["key_signature"]  or ""
         time_sig    = _s("time_signature")or piece["time_signature"] or ""
+        key_sig_ai  = bool(_s("key_signature"))
+        time_sig_ai = bool(_s("time_signature"))
         confidence  = _s("confidence")
 
         # notes: prefer "comments" key, fall back to "notes", then keep existing
@@ -161,6 +187,10 @@ def main():
             "key_signature":  key_sig,
             "time_signature": time_sig,
             "notes":          notes,
+            "key_signature_unconfirmed": (
+                1 if key_sig_ai else int(bool(piece["key_signature_unconfirmed"]))),
+            "time_signature_unconfirmed": (
+                1 if time_sig_ai else int(bool(piece["time_signature_unconfirmed"]))),
         })
 
         conf_tag = f"[{confidence}]" if confidence else ""
